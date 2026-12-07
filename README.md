@@ -141,7 +141,11 @@ Settings, state and logs are kept in `%APPDATA%\codex-auto-resume-gui\`
 
 ## Notes
 
-- Avoid typing in a chat in the Codex app while it is being resumed (its *Status* says `running`).
+- Avoid typing in a chat in the Codex app while it is being resumed (its *Status*
+  says `running`): Codex may say the chat is open somewhere else.
+- Closing the app during a resume does not stop Codex, which usually finishes the reply anyway. When the app
+  starts again it checks Codex's history: a finished reply shows as `done: resumed (finished while the app was
+  closed)`, a reply still being written as `still running in Codex`, and only a reply that never came is an error.
 
 ## Tests
 
