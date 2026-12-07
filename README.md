@@ -1,6 +1,6 @@
-# Codex Auto-Resume for Windows
+# Codex Auto-Resume
 
-A small Windows app that **automatically resumes your Codex chats when the usage limit resets**,
+A small app for Windows (and, experimentally, Linux) that **automatically resumes your Codex chats when the usage limit resets**,
 only for the chats you choose.
 
 When Codex stops with *"You've hit your usage limit … try again at 1:58 PM"*, you normally have to
@@ -10,11 +10,10 @@ come back at 1:58 and type "continue". This app does it for you, at 1:58 exactly
 
 *(The chats in the screenshot are invented examples.)*
 
-> **Windows only.** This app works only on Windows, because it relies on Windows-specific parts:
-> it finds `codex.exe` inside the Codex desktop app installed from the Microsoft Store, starts resumes
-> as hidden Windows processes, adds a shortcut to the Windows Startup folder, and opens logs with the
-> Windows file associations.
-> **On macOS or Linux**, use the command-line tool
+> **Windows** is the main platform: it is used every day with the Codex desktop app.
+> **Linux support is experimental**: the app runs on Linux (tested on Ubuntu 20.04 under WSL), but it has
+> not yet been tried with a real Codex installation on Linux, nor on a full Linux desktop.
+> See [Linux](#linux-experimental) below. Not available for macOS: use
 > [ayqy/codex-auto-resume](https://github.com/ayqy/codex-auto-resume), which inspired this app.
 
 ---
@@ -32,13 +31,13 @@ come back at 1:58 and type "continue". This app does it for you, at 1:58 exactly
   the app retries every 30 s (every 5 min after 10 minutes).
 - **Your own message**: choose what is sent when resuming (default: *"continue where you left off"*).
 - **Runs quietly**: closing the window leaves a small robot icon next to the clock; it can also start
-  when you sign in to Windows.
+  when you sign in.
 - **Errors at a glance**: the robot turns red and the top bar says what went wrong.
 - **Hands off**: if you resume a chat yourself first, the scheduled resume is cancelled.
 
 ## Requirements
 
-- Windows 10 or 11 (Windows only, see the note above)
+- Windows 10 or 11 (for Linux, see [Linux](#linux-experimental))
 - The **Codex desktop app** (Microsoft Store), signed in. It must be installed; it does not need to be open
   for a chat to be resumed.
 - **Python 3.9 or later** with tkinter (included in the python.org installer and in Anaconda)
@@ -58,6 +57,31 @@ Double-click **`Start Codex Auto-Resume.cmd`**
 (or run `pythonw codex_resume_gui.py`).
 
 To start it automatically, tick **Start when I sign in to Windows** in *Settings*.
+
+## Linux (experimental)
+
+What is different on Linux:
+
+| | Windows | Linux |
+|---|---|---|
+| Codex | the Codex desktop app (Microsoft Store) | the `codex` command (on the `PATH`, or in `~/.local/bin`, `~/.npm-global/bin`, `~/.nvm/...`) |
+| Settings and logs | `%APPDATA%\codex-auto-resume-gui\` | `~/.config/codex-auto-resume-gui/` |
+| Start at sign-in | shortcut in the Windows Startup folder | `~/.config/autostart/codex-auto-resume.desktop` |
+| Icon next to the clock | always | needs a tray: on GNOME, the *AppIndicator* extension |
+
+Install and start:
+
+```bash
+sudo apt install python3-tk          # tkinter (Debian/Ubuntu; other distributions have a similar package)
+python3 -m pip install --user -r requirements.txt
+python3 codex_resume_gui.py
+```
+
+- Use the system Python (`python3-tk`) if you can. Anaconda's Tk cannot use the system fonts, so the
+  window shows a plain bitmap font (it still works).
+- **Not verified yet:** whether the `codex` command on Linux records usage-limit errors in
+  `~/.codex/logs_2.sqlite` as the Windows app does. If limits are not detected, **Resume now** still works.
+  Reports are welcome.
 
 ## How to use it
 
@@ -89,7 +113,7 @@ The *Status* column shows what will happen, for example `resumes at 15:02`, `run
 
 | Setting | Meaning |
 |---|---|
-| **Start when I sign in to Windows** | Adds a shortcut to the Windows Startup folder; the app starts next to the clock. |
+| **Start when I sign in to Windows** (Linux: **Start when I log in**) | Adds a shortcut to the Windows Startup folder (Linux: an autostart `.desktop` file); the app starts next to the clock. |
 | **Minimize to tray instead of closing** | On (default): the X button hides the window and keeps the robot icon next to the clock. Off: the X button quits. |
 | **Full access when resuming** | Off (recommended): a resumed chat keeps its sandbox, and anything that would need your approval is refused because nobody is there to approve it. On: no sandbox and no approvals, so the chat can run any command and change any file. Use only for chats you trust. |
 | **Check every … seconds** | How often the Codex logs are checked for new usage-limit errors (default 60). Resumes always start on time regardless. |
@@ -128,7 +152,7 @@ python -m pytest test_car_core.py
 
 Inspired by [ayqy/codex-auto-resume](https://github.com/ayqy/codex-auto-resume), a command-line tool for
 macOS and Linux that first had the idea of watching the Codex logs and running `codex exec resume` when
-the limit resets. This app is a separate implementation for Windows and does not contain its code.
+the limit resets. This app is a separate implementation, mainly for Windows, and does not contain its code.
 
 ## License
 

@@ -1,4 +1,4 @@
-# Codex Auto-Resume for Windows
+# Codex Auto-Resume
 # Copyright (C) 2026 Mattia Sabatini
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
@@ -7,10 +7,11 @@
 # License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY.
 # See the LICENSE file for details.
 
-"""Codex Auto-Resume - Windows GUI.
+"""Codex Auto-Resume - GUI for Windows and Linux.
 
-Run:  pythonw codex_resume_gui.py              (normal window)
-      pythonw codex_resume_gui.py --minimized  (start minimized, used at Windows sign-in)
+Run:  pythonw codex_resume_gui.py              (Windows, normal window)
+      python3 codex_resume_gui.py              (Linux)
+      add --minimized to start next to the clock (used when it starts at sign-in)
 """
 
 from __future__ import annotations
@@ -27,16 +28,29 @@ from tkinter import messagebox, ttk
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import car_core as core  # noqa: E402
 
-try:  # tray icon next to the clock (pip install pystray pillow)
-    import pystray
+try:  # robot icon and green check boxes (pip install pillow)
     from PIL import Image, ImageTk
 except ImportError:
+    Image = ImageTk = None
+try:  # tray icon next to the clock (pip install pystray)
+    import pystray
+except Exception:  # ImportError, or no tray backend (e.g. Linux without a desktop session)
+    pystray = None
+if Image is None:
     pystray = None
 
 SCRIPT = Path(__file__).resolve()
 ICON = SCRIPT.parent / "assets" / "robot.ico"
 APP_ID = "CodexAutoResume.GUI"
 CHECK_GREEN = "#2e9e44"
+IS_WINDOWS = os.name == "nt"
+UI_FONT = "Segoe UI" if IS_WINDOWS else "DejaVu Sans"
+MONO_FONT = "Consolas" if IS_WINDOWS else "DejaVu Sans Mono"
+
+
+def bold(size: int) -> tuple:
+    return ("Segoe UI Semibold", size) if IS_WINDOWS else (UI_FONT, size, "bold")
+
 
 # Palette taken from the robot icon: slate blue + teal, on a soft grey-blue background
 C = {
@@ -50,7 +64,7 @@ C = {
 def apply_theme(root: tk.Tk) -> None:
     st = ttk.Style(root)
     st.theme_use("clam")  # the only built-in theme that honours custom colours
-    font = ("Segoe UI", 10)
+    font = (UI_FONT, 10)
     root.configure(background=C["bg"])
     st.configure(".", background=C["bg"], foreground=C["text"], font=font, bordercolor=C["border"],
                  lightcolor=C["bg"], darkcolor=C["bg"], troughcolor=C["border"], focuscolor=C["primary"])
@@ -60,10 +74,10 @@ def apply_theme(root: tk.Tk) -> None:
     st.configure("Muted.TLabel", foreground=C["muted"])
     st.configure("TLabelframe", background=C["bg"], bordercolor=C["border"], relief="solid", borderwidth=1)
     st.configure("TLabelframe.Label", background=C["bg"], foreground=C["primary_dark"],
-                 font=("Segoe UI Semibold", 10))
+                 font=bold(10))
     st.configure("Header.TFrame", background=C["header"])
-    st.configure("Header.TLabel", background=C["header"], foreground="#ffffff", font=("Segoe UI Semibold", 15))
-    st.configure("Badge.TLabel", foreground="#ffffff", font=("Segoe UI Semibold", 9), padding=(10, 3))
+    st.configure("Header.TLabel", background=C["header"], foreground="#ffffff", font=bold(15))
+    st.configure("Badge.TLabel", foreground="#ffffff", font=bold(9), padding=(10, 3))
     # buttons
     st.configure("TButton", background=C["card"], foreground=C["text"], bordercolor="#c3cddc",
                  lightcolor=C["card"], darkcolor=C["card"], padding=(12, 5), relief="solid", borderwidth=1)
@@ -91,7 +105,7 @@ def apply_theme(root: tk.Tk) -> None:
                  rowheight=28, bordercolor=C["border"], indent=0)
     st.map("Treeview", background=[("selected", C["select"])], foreground=[("selected", C["text"])])
     st.configure("Treeview.Heading", background=C["primary_light"], foreground=C["primary_dark"],
-                 font=("Segoe UI Semibold", 10), relief="flat", padding=(6, 6), bordercolor=C["border"])
+                 font=bold(10), relief="flat", padding=(6, 6), bordercolor=C["border"])
     st.map("Treeview.Heading", background=[("active", C["select"])])
     st.configure("Vertical.TScrollbar", background=C["primary_light"], arrowcolor=C["primary"],
                  bordercolor=C["bg"], troughcolor=C["bg"])
@@ -105,7 +119,7 @@ def apply_theme(root: tk.Tk) -> None:
 
 def make_robot_images():
     """(normal, red) robot icons as Pillow images; red = every coloured pixel turned red."""
-    if pystray is None or not ICON.exists():
+    if Image is None or not ICON.exists():
         return None, None
     raw = Image.open(ICON).convert("RGBA")
     # crop the transparent margin and centre on a square canvas, so the robot fills the icon
@@ -155,7 +169,7 @@ def taskbar_variant(img):
 def make_check_images(master, size: int = 16, mixed: bool = False):
     """(checked, unchecked) square boxes, plus a "some checked" box (a dash) when mixed is True:
     drawn 4x larger, then scaled down for smooth edges."""
-    if pystray is None:  # Pillow missing: plain text-free images
+    if Image is None:  # Pillow missing: plain text-free images
         blank = tk.PhotoImage(master=master, width=size, height=size)
         return (blank, blank, blank) if mixed else (blank, blank)
     from PIL import ImageDraw, ImageTk
@@ -200,8 +214,19 @@ HOURS = [f"{h:02d}:{m:02d}" for h in range(24) for m in (0, 30)]
 RIGHT_W = 380  # width of the "Selected chat" panel
 
 
+_LOCK = None
+
+
 def single_instance() -> bool:
-    if os.name != "nt":
+    global _LOCK
+    if not IS_WINDOWS:  # Linux: hold a lock on a file for as long as the app runs
+        import fcntl
+        core.APP_DIR.mkdir(parents=True, exist_ok=True)
+        _LOCK = open(core.APP_DIR / "gui.lock", "w")
+        try:
+            fcntl.flock(_LOCK, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
         return True
     ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\CodexAutoResumeGUI")
     return ctypes.windll.kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
@@ -246,7 +271,7 @@ class App(tk.Tk):
     def __init__(self, minimized: bool):
         super().__init__()
         self.title("Codex Auto-Resume")
-        if ICON.exists():
+        if ICON.exists() and IS_WINDOWS:
             self.iconbitmap(default=str(ICON))
         apply_theme(self)
         # size the window to the screen so the right-hand panel is always fully visible
@@ -283,7 +308,7 @@ class App(tk.Tk):
             self.header_robot.pack(side="left")
         ttk.Label(header, text="Codex Auto-Resume", style="Header.TLabel").pack(side="left", padx=(10, 0))
         self.status_var = tk.StringVar()
-        self.status_lbl = tk.Label(header, textvariable=self.status_var, font=("Segoe UI Semibold", 10),
+        self.status_lbl = tk.Label(header, textvariable=self.status_var, font=bold(10),
                                    foreground="#ffffff", background=C["ok"], padx=12, pady=4)
         self.status_lbl.pack(side="right")
 
@@ -324,7 +349,7 @@ class App(tk.Tk):
         cols = ("name", "window", "status", "updated", "cwd")
         self.check_img, self.blank_img, self.mixed_img = make_check_images(self, mixed=True)
         self._box_on, self._box_off = make_check_images(self, size=17)
-        if pystray is not None:  # same green-check boxes for every checkbox in the window
+        if Image is not None:  # same green-check boxes for every checkbox in the window
             st = ttk.Style(self)
             st.element_create("Box.indicator", "image", self._box_off, ("selected", self._box_on),
                               width=25, sticky="w")
@@ -370,7 +395,7 @@ class App(tk.Tk):
         right.pack(side="right", fill="y", padx=(10, 0), before=left)
         right.pack_propagate(False)  # fixed width: never squeezed by the chat list
         self.d_name = ttk.Label(right, text="Select a chat on the left", wraplength=RIGHT_W - 40,
-                                font=("Segoe UI Semibold", 11))
+                                font=bold(11))
         self.d_name.pack(anchor="w", pady=(0, 10))
 
         self.detail = ttk.Frame(right)  # hidden until a chat is selected
@@ -415,7 +440,7 @@ class App(tk.Tk):
         pe.bind("<Return>", lambda e: self.save_detail())
 
         self.d_status = ttk.Label(self.detail, text="", wraplength=RIGHT_W - 40, foreground=C["ok"],
-                                  font=("Segoe UI Semibold", 10))
+                                  font=bold(10))
         btns = ttk.Frame(self.detail)
         btns.pack(fill="x", pady=(14, 0))
         self.d_status.pack(anchor="w", pady=10)
@@ -431,7 +456,8 @@ class App(tk.Tk):
         st = ttk.LabelFrame(self, text="Settings", padding=(10, 6))
         st.pack(fill="x", padx=10, pady=(8, 0))
         self.v_autostart = tk.BooleanVar(value=core.autostart_enabled())
-        ttk.Checkbutton(st, text="Start when I sign in to Windows", variable=self.v_autostart,
+        ttk.Checkbutton(st, text="Start when I sign in to Windows" if IS_WINDOWS else "Start when I log in",
+                        variable=self.v_autostart,
                         command=self.toggle_autostart).pack(side="left")
         self.v_tray = tk.BooleanVar(value=cfg.get("minimize_to_tray", True))
         cb = ttk.Checkbutton(st, text="Minimize to tray instead of closing", variable=self.v_tray,
@@ -464,7 +490,7 @@ class App(tk.Tk):
         # ---- log
         lf = ttk.LabelFrame(self, text="Activity log", padding=6)
         lf.pack(fill="both", padx=10, pady=10)
-        self.log_text = tk.Text(lf, height=6, state="disabled", font=("Consolas", 9), wrap="none",
+        self.log_text = tk.Text(lf, height=6, state="disabled", font=(MONO_FONT, 9), wrap="none",
                                 background=C["log_bg"], foreground=C["log_fg"], relief="flat",
                                 padx=8, pady=6, borderwidth=0, highlightthickness=0)
         self.log_text.pack(fill="both", expand=True)
@@ -655,7 +681,7 @@ class App(tk.Tk):
         if not messagebox.askyesno("Resume now", f"Send \"{self.v_prompt.get()}\" to this chat now?\n\n{c.name}"):
             return
         if not self.watcher.launch_resume(c.id, manual=True):
-            messagebox.showwarning("Resume now", "Resume not started (already running, or codex.exe not found). See the activity log.")
+            messagebox.showwarning("Resume now", "Resume not started (already running, or Codex not found). See the activity log.")
 
     def cancel_job(self) -> None:
         if self.selected:
@@ -666,7 +692,7 @@ class App(tk.Tk):
         job = self.watcher.cfg["jobs"].get(self.selected or "", {})
         path = job.get("run_log")
         if path and Path(path).exists():
-            os.startfile(path)  # type: ignore[attr-defined]
+            core.open_file(path)
         else:
             messagebox.showinfo("Run log", "This chat has not been resumed yet.")
 
@@ -740,13 +766,18 @@ class App(tk.Tk):
             return
         self.icon_error = error
         src = self.robot_red if error else self.robot_normal
-        # A real multi-size .ico: Windows shows it edge to edge (Tk's iconphoto adds a margin)
-        ico = core.APP_DIR / "icons" / ("taskbar-red.ico" if error else "taskbar.ico")
         try:
-            ico.parent.mkdir(parents=True, exist_ok=True)
-            frames = [icon_frame(taskbar_variant(src), n) for n in (256, 128, 64, 48, 40, 32, 24, 20, 16)]
-            frames[0].save(ico, format="ICO", sizes=[f.size for f in frames], append_images=frames[1:])
-            self.iconbitmap(default=str(ico))
+            if IS_WINDOWS:
+                # A real multi-size .ico: Windows shows it edge to edge (Tk's iconphoto adds a margin)
+                ico = core.APP_DIR / "icons" / ("taskbar-red.ico" if error else "taskbar.ico")
+                ico.parent.mkdir(parents=True, exist_ok=True)
+                frames = [icon_frame(taskbar_variant(src), n) for n in (256, 128, 64, 48, 40, 32, 24, 20, 16)]
+                frames[0].save(ico, format="ICO", sizes=[f.size for f in frames], append_images=frames[1:])
+                self.iconbitmap(default=str(ico))
+            else:  # Linux: the window manager picks the best of these sizes
+                self._win_icons = [ImageTk.PhotoImage(icon_frame(taskbar_variant(src), n), master=self)
+                                   for n in (128, 64, 48, 32, 16)]
+                self.iconphoto(True, *self._win_icons)
         except (OSError, tk.TclError):
             pass
         self.header_robot.configure(image=self._header_imgs[error])

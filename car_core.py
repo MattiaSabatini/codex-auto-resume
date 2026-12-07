@@ -1,4 +1,4 @@
-# Codex Auto-Resume for Windows
+# Codex Auto-Resume
 # Copyright (C) 2026 Mattia Sabatini
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
@@ -7,11 +7,11 @@
 # License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY.
 # See the LICENSE file for details.
 
-"""Core logic of Codex Auto-Resume for Windows (Codex desktop app).
+"""Core logic of Codex Auto-Resume (Windows and Linux).
 
 How it works
 ------------
-* The Codex desktop app writes a log line into ``~/.codex/logs_2.sqlite``
+* Codex writes a log line into ``~/.codex/logs_2.sqlite``
   every time a turn fails because of the usage limit::
 
       Turn error: You've hit your usage limit. ... try again at 1:58 PM.
@@ -44,7 +44,11 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 CODEX_HOME = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
-APP_DIR = Path(os.environ.get("APPDATA", Path.home())) / "codex-auto-resume-gui"
+IS_WINDOWS = os.name == "nt"
+if IS_WINDOWS:
+    APP_DIR = Path(os.environ.get("APPDATA", Path.home())) / "codex-auto-resume-gui"
+else:  # Linux: ~/.config/codex-auto-resume-gui
+    APP_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "codex-auto-resume-gui"
 CONFIG_PATH = APP_DIR / "config.json"
 RUNS_DIR = APP_DIR / "runs"
 LOG_PATH = APP_DIR / "watcher.log"
@@ -55,7 +59,7 @@ QUICK_RETRY_WINDOW = timedelta(minutes=10)  # ...for this long, then every SLOW_
 SLOW_RETRY = timedelta(minutes=5)
 INITIAL_LOOKBACK_HOURS = 24
 DEFAULT_PROMPT = "continue where you left off"
-CREATE_NO_WINDOW = 0x08000000
+CREATE_NO_WINDOW = 0x08000000 if IS_WINDOWS else 0  # Windows: start codex without a console window
 
 MONTHS = {m: i for i, m in enumerate(
     ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], start=1)}
@@ -192,6 +196,8 @@ def _ro(db: Path) -> sqlite3.Connection:
 def find_codex_exe(override: str = "") -> Optional[str]:
     if override and Path(override).is_file():
         return override
+    if not IS_WINDOWS:
+        return find_codex_linux()
     try:
         out = subprocess.run(
             ["powershell", "-NoProfile", "-Command",
@@ -205,6 +211,30 @@ def find_codex_exe(override: str = "") -> Optional[str]:
     except (OSError, subprocess.SubprocessError):
         pass
     return shutil.which("codex")
+
+
+def find_codex_linux() -> Optional[str]:
+    """The `codex` command: on the PATH, or where npm and the installer usually put it
+    (the PATH can be shorter when the app is started at login)."""
+    found = shutil.which("codex")
+    if found:
+        return found
+    home = Path.home()
+    candidates = [home / ".local" / "bin" / "codex", home / ".npm-global" / "bin" / "codex",
+                  Path("/usr/local/bin/codex"), Path("/usr/bin/codex")]
+    candidates += sorted((home / ".nvm" / "versions" / "node").glob("*/bin/codex"), reverse=True)
+    for c in candidates:
+        if c.is_file() and os.access(c, os.X_OK):
+            return str(c)
+    return None
+
+
+def open_file(path: str) -> None:
+    """Open a file with the program the system uses for it."""
+    if IS_WINDOWS:
+        os.startfile(path)  # type: ignore[attr-defined]
+    else:
+        subprocess.Popen(["xdg-open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def clean_cwd(cwd: str) -> str:
@@ -300,7 +330,7 @@ class Watcher:
     def _loop(self) -> None:
         self.codex_exe = find_codex_exe(self.cfg.get("codex_path", ""))
         self.started = True
-        self.log(f"watcher started; codex.exe = {self.codex_exe or 'NOT FOUND'}")
+        self.log(f"watcher started; codex = {self.codex_exe or 'NOT FOUND'}")
         while not self._stop.is_set():
             try:
                 self.cycle()
@@ -422,7 +452,7 @@ class Watcher:
         if not self.codex_exe:
             self.codex_exe = find_codex_exe(self.cfg.get("codex_path", ""))
             if not self.codex_exe:
-                self.log("codex.exe not found: cannot resume")
+                self.log("codex not found: cannot resume")
                 return False
         with self.lock:
             if tid in self.running:
@@ -552,8 +582,12 @@ class Watcher:
 
 
 # --------------------------------------------------------------------------- autostart
-STARTUP_DIR = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
-SHORTCUT = STARTUP_DIR / "Codex Auto-Resume.lnk"
+if IS_WINDOWS:  # a shortcut in the Startup folder
+    STARTUP_DIR = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+    SHORTCUT = STARTUP_DIR / "Codex Auto-Resume.lnk"
+else:  # Linux: a .desktop file in ~/.config/autostart (GNOME, KDE, Xfce, ...)
+    STARTUP_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart"
+    SHORTCUT = STARTUP_DIR / "codex-auto-resume.desktop"
 
 
 def autostart_enabled() -> bool:
@@ -563,6 +597,15 @@ def autostart_enabled() -> bool:
 def set_autostart(enabled: bool, script: Path) -> None:
     if not enabled:
         SHORTCUT.unlink(missing_ok=True)
+        return
+    if not IS_WINDOWS:
+        STARTUP_DIR.mkdir(parents=True, exist_ok=True)
+        SHORTCUT.write_text(
+            "[Desktop Entry]\nType=Application\nName=Codex Auto-Resume\n"
+            "Comment=Resume Codex chats when the usage limit resets\n"
+            f'Exec="{sys.executable}" "{script}" --minimized\n'
+            f"Icon={script.parent / 'assets' / 'robot.png'}\n"
+            "Terminal=false\nX-GNOME-Autostart-enabled=true\n", encoding="utf-8")
         return
     pyw = Path(sys.executable).with_name("pythonw.exe")
     target = str(pyw if pyw.exists() else sys.executable)
