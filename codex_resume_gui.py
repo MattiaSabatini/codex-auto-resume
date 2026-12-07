@@ -123,6 +123,17 @@ def make_robot_images():
     return normal, red
 
 
+def icon_frame(square, size, stretch=1.15):
+    """One icon frame: the head fills the full width and is made a little taller (not cropped),
+    so it uses more of the taskbar slot, which is square while the head is wider than tall."""
+    head = square.crop(square.getchannel("A").point(lambda a: 255 if a > 40 else 0).getbbox())
+    w = size
+    h = min(size, round(size * head.height / head.width * stretch))
+    frame = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    frame.paste(head.resize((w, h), Image.LANCZOS), (0, (size - h) // 2))
+    return frame
+
+
 def taskbar_variant(img):
     """Robot head only (cut at the neck): fills the small taskbar and tray icon slots better."""
     alpha = img.getchannel("A")
@@ -676,10 +687,15 @@ class App(tk.Tk):
             return
         self.icon_error = error
         src = self.robot_red if error else self.robot_normal
-        big = taskbar_variant(src)
-        self._icon_photos = [ImageTk.PhotoImage(big.resize((n, n), Image.LANCZOS), master=self)
-                             for n in (256, 64, 48, 32, 24, 16)]
-        self.iconphoto(True, *self._icon_photos)
+        # A real multi-size .ico: Windows shows it edge to edge (Tk's iconphoto adds a margin)
+        ico = core.APP_DIR / "icons" / ("taskbar-red.ico" if error else "taskbar.ico")
+        try:
+            ico.parent.mkdir(parents=True, exist_ok=True)
+            frames = [icon_frame(taskbar_variant(src), n) for n in (256, 128, 64, 48, 40, 32, 24, 20, 16)]
+            frames[0].save(ico, format="ICO", sizes=[f.size for f in frames], append_images=frames[1:])
+            self.iconbitmap(default=str(ico))
+        except (OSError, tk.TclError):
+            pass
         self.header_robot.configure(image=self._header_imgs[error])
         if self.tray is not None:
             self.tray.icon = taskbar_variant(src).resize((64, 64), Image.LANCZOS)
