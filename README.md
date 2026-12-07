@@ -11,8 +11,8 @@ come back at 1:58 and type "continue". This app does it for you, at 1:58 exactly
 *(The chats in the screenshot are invented examples.)*
 
 > **Windows** is the main platform: it is used every day with the Codex desktop app.
-> **Linux support is experimental**: the app runs on Linux (tested on Ubuntu 20.04 under WSL), but it has
-> not yet been tried with a real Codex installation on Linux, nor on a full Linux desktop.
+> **Linux support is experimental**: tested on Ubuntu 20.04 under WSL with the `codex` command (0.174),
+> but not yet on a full Linux desktop.
 > See [Linux](#linux-experimental) below. Not available for macOS: use
 > [ayqy/codex-auto-resume](https://github.com/ayqy/codex-auto-resume), which inspired this app.
 
@@ -79,9 +79,9 @@ python3 codex_resume_gui.py
 
 - Use the system Python (`python3-tk`) if you can. Anaconda's Tk cannot use the system fonts, so the
   window shows a plain bitmap font (it still works).
-- **Not verified yet:** whether the `codex` command on Linux records usage-limit errors in
-  `~/.codex/logs_2.sqlite` as the Windows app does. If limits are not detected, **Resume now** still works.
-  Reports are welcome.
+- **Tested** (Ubuntu under WSL, real Codex, real usage limit): the limit is detected, the resume starts at
+  the reset time, and if the limit is still active it is rescheduled.
+- **Not tested yet**: a full Linux desktop (start at login, icon next to the clock). Reports are welcome.
 
 ## How to use it
 
@@ -120,15 +120,17 @@ The *Status* column shows what will happen, for example `resumes at 15:02`, `run
 
 ## How it works
 
-- The Codex app records usage-limit errors, with the chat id and the reset time, in
-  `%USERPROFILE%\.codex\logs_2.sqlite`. The app reads that file **read-only**.
+- Codex records every turn that stops at the usage limit, with the chat id and the reset time, in
+  `~/.codex/thread_history_1.sqlite` (and the Windows app also in `~/.codex/logs_2.sqlite`).
+  This app reads those files **read-only**.
 - At the reset time it runs, with no window:
 
   ```
-  codex.exe exec resume -c approval_policy="never" <chat-id> "<your message>"
+  codex exec resume -c approval_policy="never" <chat-id> "<your message>"
   ```
 
-  in the chat's working folder. `codex.exe` is found inside the Codex app installation, also after updates.
+  in the chat's working folder. On Windows `codex.exe` is found inside the Codex app installation, also after
+  updates; on Linux the `codex` command is used.
 - The reply appears in the chat in the Codex app (reopen the chat if it was already open).
 - Nothing is sent anywhere except through Codex itself. The app does not read your credentials and does
   not get around usage limits: it only waits for them to reset.
@@ -139,8 +141,6 @@ Settings, state and logs are kept in `%APPDATA%\codex-auto-resume-gui\`
 ## Notes
 
 - Avoid typing in a chat in the Codex app while it is being resumed (its *Status* says `running`).
-- Chats started from the command line with `codex exec` are listed, but their usage-limit errors are not
-  logged by Codex, so they are not detected automatically. Use **Resume now** for them.
 
 ## Tests
 

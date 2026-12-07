@@ -1,4 +1,4 @@
-# Codex Auto-Resume for Windows
+# Codex Auto-Resume
 # Copyright (C) 2026 Mattia Sabatini
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
@@ -7,7 +7,10 @@
 # License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY.
 # See the LICENSE file for details.
 
+import json
+import sqlite3
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -144,3 +147,59 @@ def test_once_stays_on_while_limit_still_active(tmp_path, monkeypatch):
 
 def test_once_stays_on_after_manual_resume_now(tmp_path, monkeypatch):
     assert _run_once(tmp_path, monkeypatch, "done", 0, manual=True) is True
+
+
+# ----------------------------------------------------------------------------- thread_turns (Windows and Linux)
+TID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+LIMIT_JSON = json.dumps({"message": "You\u2019ve hit your usage limit. Upgrade to Pro, or try again at 6:59 PM.",
+                         "codexErrorInfo": "usageLimitExceeded"})
+
+
+def _turns_watcher(tmp_path, monkeypatch, turns):
+    """turns: (turn_id, status, started_at, completed_at, error_json)"""
+    home = tmp_path / "codex"
+    home.mkdir()
+    with sqlite3.connect(home / "thread_history_1.sqlite") as c:
+        c.execute("create table thread_turns (thread_id text, turn_id text, rollout_ordinal int, status text, "
+                  "error_json text, started_at int, completed_at int)")
+        for i, (turn, status, started, completed, err) in enumerate(turns):
+            c.execute("insert into thread_turns values (?,?,?,?,?,?,?)", (TID, turn, i, status, err, started, completed))
+    monkeypatch.setattr(core, "CODEX_HOME", home)
+    monkeypatch.setattr(core, "APP_DIR", tmp_path)
+    monkeypatch.setattr(core, "CONFIG_PATH", tmp_path / "config.json")
+    monkeypatch.setattr(core, "LOG_PATH", tmp_path / "w.log")
+    w = core.Watcher()
+    w.cfg["chats"][TID] = {"enabled": True}
+    return w
+
+
+def test_limit_found_in_failed_turn(tmp_path, monkeypatch):
+    now = int(time.time())
+    w = _turns_watcher(tmp_path, monkeypatch, [("t1", "completed", now - 300, now - 200, None),
+                                               ("t2", "failed", now - 60, now - 59, LIMIT_JSON)])
+    w.scan_turn_errors()
+    job = w.cfg["jobs"][TID]
+    assert job["status"] == "pending" and job["reset_at"].endswith("18:59")
+    assert w.cfg["last_turn_ts"] == now - 59
+    w.cfg["jobs"][TID]["note"] = "kept"
+    w.scan_turn_errors()  # seen again: not registered twice
+    assert w.cfg["jobs"][TID]["note"] == "kept"
+
+
+def test_new_turn_after_limit_means_resumed_by_hand(tmp_path, monkeypatch):
+    now = int(time.time())
+    w = _turns_watcher(tmp_path, monkeypatch, [("t2", "failed", now - 600, now - 599, LIMIT_JSON),
+                                               ("t3", "completed", now - 100, now - 90, None)])
+    w.scan_turn_errors()
+    w.cancel_resolved_jobs()
+    assert w.cfg["jobs"][TID]["status"] == "done" and w.cfg["jobs"][TID]["note"] == "resumed manually"
+
+
+def test_own_failed_resume_is_not_a_manual_resume(tmp_path, monkeypatch):
+    now = int(time.time())
+    w = _turns_watcher(tmp_path, monkeypatch, [("t2", "failed", now - 600, now - 599, LIMIT_JSON),
+                                               ("t3", "failed", now - 100, now - 99, '{"message": "network error"}')])
+    w.scan_turn_errors()
+    w.cfg["jobs"][TID].update(status="pending", run_end_ts=now - 98)  # t3 was our resume, it failed
+    w.cancel_resolved_jobs()
+    assert w.cfg["jobs"][TID]["status"] == "pending"

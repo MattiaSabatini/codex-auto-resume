@@ -11,12 +11,16 @@
 
 How it works
 ------------
-* Codex writes a log line into ``~/.codex/logs_2.sqlite``
-  every time a turn fails because of the usage limit::
+* Codex records every turn that fails because of the usage limit:
+
+  - in ``~/.codex/thread_history_1.sqlite`` (table ``thread_turns``: status
+    ``failed``, ``error_json`` with ``usageLimitExceeded`` and the message), for the
+    desktop app and the command line alike, on Windows and Linux;
+  - and, for the Windows desktop app, also as a log line in ``~/.codex/logs_2.sqlite``::
 
       Turn error: You've hit your usage limit. ... try again at 1:58 PM.
 
-  The row carries the ``thread_id`` (= the chat id).
+  Both carry the ``thread_id`` (= the chat id).
 * For every chat the user enabled in the GUI, the watcher schedules a
   ``codex exec resume <thread_id> "<prompt>"`` at the reset time (plus a small
   margin), optionally only inside a daily time window.
@@ -80,6 +84,7 @@ DEFAULT_CONFIG = {
     "chats": {},      # thread_id -> chat settings (see chat_settings())
     "jobs": {},       # thread_id -> scheduled/running/finished resume job
     "last_log_id": None,
+    "last_turn_ts": None,  # completed_at of the newest turn already checked in thread_history_1.sqlite
 }
 
 DEFAULT_CHAT = {
@@ -346,6 +351,7 @@ class Watcher:
     def cycle(self, now: Optional[datetime] = None) -> None:
         now = now or datetime.now()
         self.scan_limit_errors(now)
+        self.scan_turn_errors()
         self.cancel_resolved_jobs()
         if not self.cfg.get("paused"):
             self.run_due_jobs(now)
@@ -381,11 +387,42 @@ class Watcher:
                 reset = parse_reset_time(body, err_dt) or (err_dt + timedelta(minutes=30))
                 self.register_limit(tid, err_dt, reset, source="app")
 
+    def scan_turn_errors(self) -> None:
+        """Usage-limit errors recorded as failed turns (desktop app and command line, Windows and Linux)."""
+        db = CODEX_HOME / "thread_history_1.sqlite"
+        if not db.exists():
+            return
+        with _ro(db) as conn:
+            last = self.cfg.get("last_turn_ts")
+            if last is None:
+                last = int(time.time()) - INITIAL_LOOKBACK_HOURS * 3600
+            rows = conn.execute(
+                "select thread_id, completed_at, error_json from thread_turns "
+                "where status = 'failed' and completed_at >= ? and error_json like '%usageLimitExceeded%' "
+                "order by completed_at", (last,),
+            ).fetchall()
+            newest = conn.execute("select max(completed_at) from thread_turns").fetchone()[0]
+        with self.lock:
+            self.cfg["last_turn_ts"] = max(last, newest or 0)
+            latest = {r["thread_id"]: r for r in rows}  # several failed tries in a row: the last one counts
+            for r in latest.values():
+                tid = r["thread_id"]
+                if tid in self.running:
+                    continue  # our own resume: its output is checked when it ends
+                try:
+                    body = json.loads(r["error_json"]).get("message", "")
+                except (ValueError, AttributeError):
+                    body = r["error_json"] or ""
+                err_dt = datetime.fromtimestamp(r["completed_at"])
+                reset = parse_reset_time(body, err_dt) or (err_dt + timedelta(minutes=30))
+                self.register_limit(tid, err_dt, reset, source="turn")
+
     def register_limit(self, tid: str, err_dt: datetime, reset: datetime, source: str) -> None:
         with self.lock:
             job = self.cfg["jobs"].get(tid, {})
-            if job.get("error_ts", 0) >= err_dt.timestamp() and job.get("status") != "running":
-                return  # already known
+            # already known: the same error can be seen in both databases, a few seconds apart
+            if job.get("error_ts", 0) >= err_dt.timestamp() - 10 and job.get("status") != "running":
+                return
             job.update({
                 "error_ts": int(err_dt.timestamp()),
                 "reset_at": reset.isoformat(timespec="minutes"),
@@ -398,25 +435,37 @@ class Watcher:
                      + ("" if enabled else " [auto-resume is off for this chat]"))
 
     def cancel_resolved_jobs(self) -> None:
-        """A new turn in the desktop app after the error means the user resumed by hand."""
+        """A new turn after the error (not one of our resumes) means the user resumed by hand."""
         with self.lock:
             pending = {t: j for t, j in self.cfg["jobs"].items() if j.get("status") == "pending"}
         if not pending:
             return
-        db = CODEX_HOME / "logs_2.sqlite"
-        with _ro(db) as conn:
-            for tid, job in pending.items():
-                row = conn.execute(
-                    "select 1 from logs where thread_id = ? and ts > ? "
-                    "and feedback_log_body like '%op.dispatch.turn_input%' "
-                    "and feedback_log_body not like ? limit 1",
-                    (tid, job["error_ts"] + 5, f"%{LIMIT_MARKER}%"),
-                ).fetchone()
-                if row:
-                    with self.lock:
-                        job["status"] = "done"
-                        job["note"] = "resumed manually"
-                    self.log(f"chat {tid[:8]}: new turn seen in the Codex app, scheduled resume cancelled")
+        resolved = set()
+        logs_db, turns_db = CODEX_HOME / "logs_2.sqlite", CODEX_HOME / "thread_history_1.sqlite"
+        if logs_db.exists():
+            with _ro(logs_db) as conn:
+                for tid, job in pending.items():
+                    if conn.execute(
+                        "select 1 from logs where thread_id = ? and ts > ? "
+                        "and feedback_log_body like '%op.dispatch.turn_input%' "
+                        "and feedback_log_body not like ? limit 1",
+                        (tid, job["error_ts"] + 5, f"%{LIMIT_MARKER}%"),
+                    ).fetchone():
+                        resolved.add(tid)
+        if turns_db.exists():
+            with _ro(turns_db) as conn:
+                for tid, job in pending.items():
+                    after = max(job.get("error_ts", 0), job.get("run_end_ts") or 0) + 5
+                    if conn.execute("select 1 from thread_turns where thread_id = ? and started_at > ? limit 1",
+                                    (tid, after)).fetchone():
+                        resolved.add(tid)
+        for tid in resolved:
+            with self.lock:
+                if tid in self.running:
+                    continue
+                pending[tid]["status"] = "done"
+                pending[tid]["note"] = "resumed manually"
+            self.log(f"chat {tid[:8]}: new turn seen in Codex, scheduled resume cancelled")
 
     def seconds_until_next_check(self) -> float:
         """Poll interval, shortened so a due resume starts on time (to the second)."""
@@ -503,6 +552,7 @@ class Watcher:
         with self.lock:
             self.running.pop(tid, None)
             job = self.cfg["jobs"].get(tid, {})
+            job["run_end_ts"] = int(time.time())  # turns up to now are ours, not a manual resume
             if LIMIT_MARKER in text:
                 reset = parse_reset_time(text, now) or (now + timedelta(minutes=30))
                 job.update({"status": "pending", "error_ts": int(now.timestamp()), "attempts": 0,
