@@ -45,8 +45,8 @@ come back at 1:58 and type "continue". This app does it for you, at 1:58 exactly
 ## Install
 
 ```powershell
-git clone https://github.com/MattiaSabatini/codex-auto-resume-windows.git
-cd codex-auto-resume-windows
+git clone https://github.com/MattiaSabatini/codex-auto-resume.git
+cd codex-auto-resume
 python -m pip install -r requirements.txt
 ```
 
