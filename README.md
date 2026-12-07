@@ -1,6 +1,6 @@
 # Codex Auto-Resume
 
-A small app for Windows (and, experimentally, Linux) that **automatically resumes your Codex chats when the usage limit resets**,
+A small app for Windows and Linux that **automatically resumes your Codex chats when the usage limit resets**,
 only for the chats you choose.
 
 When Codex stops with *"You've hit your usage limit … try again at 1:58 PM"*, you normally have to
@@ -11,9 +11,9 @@ come back at 1:58 and type "continue". This app does it for you, at 1:58 exactly
 *(The chats in the screenshot are invented examples.)*
 
 > **Windows** is the main platform: it is used every day with the Codex desktop app.
-> **Linux support is experimental**: tested on Ubuntu 20.04 under WSL with the `codex` command (0.174),
+> **Linux** works too: tested on Ubuntu 20.04 under WSL with the `codex` command (0.174),
 > but not yet on a full Linux desktop.
-> See [Linux](#linux-experimental) below. Not available for macOS: use
+> See [Linux](#linux) below. Not available for macOS: use
 > [ayqy/codex-auto-resume](https://github.com/ayqy/codex-auto-resume), which inspired this app.
 
 ---
@@ -37,7 +37,7 @@ come back at 1:58 and type "continue". This app does it for you, at 1:58 exactly
 
 ## Requirements
 
-- Windows 10 or 11 (for Linux, see [Linux](#linux-experimental))
+- Windows 10 or 11 (for Linux, see [Linux](#linux))
 - The **Codex desktop app** (Microsoft Store), signed in. It must be installed; it does not need to be open
   for a chat to be resumed.
 - **Python 3.9 or later** with tkinter (included in the python.org installer and in Anaconda)
@@ -58,7 +58,7 @@ Double-click **`Start Codex Auto-Resume.cmd`**
 
 To start it automatically, tick **Start when I sign in to Windows** in *Settings*.
 
-## Linux (experimental)
+## Linux
 
 What is different on Linux:
 
