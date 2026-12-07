@@ -152,26 +152,29 @@ def taskbar_variant(img):
     return square
 
 
-def make_check_images(master, size: int = 16):
-    """(checked, unchecked) square boxes: drawn 4x larger, then scaled down for smooth edges."""
+def make_check_images(master, size: int = 16, mixed: bool = False):
+    """(checked, unchecked) square boxes, plus a "some checked" box (a dash) when mixed is True:
+    drawn 4x larger, then scaled down for smooth edges."""
     if pystray is None:  # Pillow missing: plain text-free images
         blank = tk.PhotoImage(master=master, width=size, height=size)
-        return blank, blank
+        return (blank, blank, blank) if mixed else (blank, blank)
     from PIL import ImageDraw, ImageTk
     big = size * 4
     m, r = big * 0.06, big * 0.16  # margin, corner radius
 
-    def box(checked: bool):
+    def box(state: str):
         img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
         d = ImageDraw.Draw(img)
         d.rounded_rectangle([m, m, big - m, big - m], radius=r, fill="#ffffff",
-                            outline=CHECK_GREEN if checked else "#8a8a8a", width=int(big * 0.08))
-        if checked:
+                            outline="#8a8a8a" if state == "off" else CHECK_GREEN, width=int(big * 0.08))
+        if state == "on":
             d.line([(big * 0.24, big * 0.52), (big * 0.42, big * 0.70), (big * 0.77, big * 0.30)],
                    fill=CHECK_GREEN, width=int(big * 0.13), joint="curve")
+        elif state == "mixed":
+            d.line([(big * 0.28, big * 0.5), (big * 0.72, big * 0.5)], fill=CHECK_GREEN, width=int(big * 0.13))
         return ImageTk.PhotoImage(img.resize((size, size), Image.LANCZOS), master=master)
 
-    return box(True), box(False)
+    return (box("on"), box("off"), box("mixed")) if mixed else (box("on"), box("off"))
 
 
 def make_radio_images(master, size: int = 17):
@@ -319,7 +322,7 @@ class App(tk.Tk):
         # ---- chat list
         left = ttk.Frame(body)
         cols = ("name", "window", "status", "updated", "cwd")
-        self.check_img, self.blank_img = make_check_images(self)
+        self.check_img, self.blank_img, self.mixed_img = make_check_images(self, mixed=True)
         self._box_on, self._box_off = make_check_images(self, size=17)
         if pystray is not None:  # same green-check boxes for every checkbox in the window
             st = ttk.Style(self)
@@ -340,8 +343,13 @@ class App(tk.Tk):
             st.configure("TRadiobutton", padding=(0, 2), background=C["bg"])
             st.map("TRadiobutton", background=[("active", C["bg"])])
         self.tree = ttk.Treeview(left, columns=cols, show="tree headings", selectmode="browse")
-        self.tree.heading("#0", text="Auto")
-        self.tree.column("#0", width=48, minwidth=48, stretch=False, anchor="center")
+        # the box in the header turns auto-resume on/off for all the chats shown in the list
+        # (box on the left of the text, like the boxes in the rows below)
+        ttk.Style(self).layout("Treeview.Heading", [("Treeheading.cell", {"sticky": "nswe"}), (
+            "Treeheading.border", {"sticky": "nswe", "children": [("Treeheading.padding", {"sticky": "nswe", "children": [
+                ("Treeheading.image", {"side": "left", "sticky": ""}), ("Treeheading.text", {"sticky": "we"})]})]})])
+        self.tree.heading("#0", text=" Auto", image=self.blank_img, anchor="w", command=self.toggle_all)
+        self.tree.column("#0", width=72, minwidth=72, stretch=False, anchor="center")
         for col, text, width, anchor in (
             ("name", "Chat", 260, "w"), ("window", "Time window", 140, "center"),
             ("status", "Status", 210, "w"), ("updated", "Last activity", 105, "center"), ("cwd", "Folder", 140, "w"),
@@ -507,6 +515,50 @@ class App(tk.Tk):
         if self.selected and self.tree.exists(self.selected):
             self.tree.selection_set(self.selected)
             self.tree.see(self.selected)
+        self._update_header_box()
+
+    def _update_header_box(self) -> None:
+        """Header box: ticked if every chat shown is on, a dash if only some are, empty if none."""
+        shown = self.tree.get_children()
+        on = sum(core.chat_settings(self.watcher.cfg, t)["enabled"] for t in shown)
+        img = self.check_img if shown and on == len(shown) else self.mixed_img if on else self.blank_img
+        self.tree.heading("#0", image=img)
+
+    def toggle_all(self) -> None:
+        """Turn auto-resume on for every chat shown (or off, if they are all on already).
+        Chats that are already on keep their own settings; the others are set to every time, any hour."""
+        shown = self.tree.get_children()
+        if not shown:
+            return
+        cfg = self.watcher.cfg
+        off = [t for t in shown if not core.chat_settings(cfg, t)["enabled"]]
+        filtered = " shown in the list" if self.search_var.get().strip() or self.only_enabled.get() else ""
+        if off:
+            msg = (f"Turn on auto-resume for {len(off)} chat{'s' * (len(off) != 1)}{filtered}?\n\n"
+                   "They will be resumed every time, at any hour. You can change each chat afterwards.")
+            if len(off) < len(shown):
+                msg += "\nChats that are already on keep their settings."
+            if not messagebox.askyesno("Turn on all", msg):
+                return
+            with self.watcher.lock:
+                for t in off:
+                    s = core.chat_settings(cfg, t)
+                    s.update(enabled=True, once=False, window_enabled=False)
+                    cfg["chats"][t] = s
+        else:
+            if not messagebox.askyesno("Turn off all", f"Turn off auto-resume for all {len(shown)} chat"
+                                       f"{'s' * (len(shown) != 1)}{filtered}?\n\nTheir settings are kept."):
+                return
+            with self.watcher.lock:
+                for t in shown:
+                    s = core.chat_settings(cfg, t)
+                    s["enabled"] = False
+                    cfg["chats"][t] = s
+        self.watcher.save()
+        self.watcher.wake()
+        self.fill_tree()
+        if self.selected and self.tree.exists(self.selected):
+            self.on_select()
 
     def _named(self, text: str) -> str:
         """Show chat names instead of chat ids in messages."""
@@ -537,6 +589,7 @@ class App(tk.Tk):
             if c:
                 s = core.chat_settings(self.watcher.cfg, iid)
                 self.tree.item(iid, values=self._row(c, s), image=self._check(s))
+        self._update_header_box()
 
     # ------------------------------------------------------------------ detail panel
     def on_select(self, _event=None) -> None:

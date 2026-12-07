@@ -22,6 +22,8 @@ come back at 1:58 and type "continue". This app does it for you, at 1:58 exactly
 ## Features
 
 - **Pick the chats**: tick the box in the *Auto* column for each chat you want resumed.
+  The box in the *Auto* header turns all the chats shown on at once (every time, any hour; chats
+  that are already on keep their settings), or all of them off. It asks before changing anything.
 - **Every time or only once**: resume a chat every time it hits the limit, or just once
   (auto-resume then turns itself off for that chat).
 - **Time window** (optional): resume a chat only between, say, 08:00 and 23:00.
@@ -61,7 +63,8 @@ To start it automatically, tick **Start when I sign in to Windows** in *Settings
 
 1. Find the chat in the list (use *Search* if you have many). If you just created it in Codex,
    click **Refresh chat list**.
-2. Tick its box in the **Auto** column.
+2. Tick its box in the **Auto** column. To turn on many chats at once, tick the box in the **Auto** header:
+   it applies to the chats shown, so use *Search* first to pick only some of them.
 3. Optionally, in the right panel:
    - choose **Every time** or **Only once**;
    - tick **Only within a time window** and set the hours;
