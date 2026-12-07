@@ -108,6 +108,17 @@ def test_limit_not_lifted_retries_in_30s(tmp_path, monkeypatch):
     assert w.planned_run(tid, job) == datetime.fromisoformat(job["retry_at"])
 
 
+def test_limit_not_lifted_on_a_detected_job(tmp_path, monkeypatch):
+    # a job made by register_limit has the key quick_since set to None
+    now = datetime.now().replace(second=0, microsecond=0)
+    msg = f"ERROR: You've hit your usage limit. ... try again at {now:%I:%M %p}."
+    job = {"status": "running", "reset_at": f"{now:%Y-%m-%dT%H:%M}", "error_ts": 0, "attempts": 1,
+           "note": "", "retry_at": None, "quick_since": None}
+    w, tid = _run_finished(tmp_path, monkeypatch, msg, job=job)
+    job = w.cfg["jobs"][tid]
+    assert job["status"] == "pending" and job["quick_since"] and job["retry_at"]
+
+
 def test_limit_with_later_time_waits_for_it(tmp_path, monkeypatch):
     msg = "ERROR: You've hit your usage limit. ... try again at Dec 31st, 2099 1:00 PM."
     w, tid = _run_finished(tmp_path, monkeypatch, msg)

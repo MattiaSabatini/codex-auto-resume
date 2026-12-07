@@ -80,7 +80,8 @@ python3 codex_resume_gui.py
 - Use the system Python (`python3-tk`) if you can. Anaconda's Tk cannot use the system fonts, so the
   window shows a plain bitmap font (it still works).
 - **Tested** (Ubuntu under WSL, real Codex, real usage limit): the limit is detected, the resume starts at
-  the reset time, and if the limit is still active it is rescheduled.
+  the reset time, and if the limit is still active it is retried; after the reset the chat was
+  resumed and Codex replied.
 - **Not tested yet**: a full Linux desktop (start at login, icon next to the clock). Reports are welcome.
 
 ## How to use it

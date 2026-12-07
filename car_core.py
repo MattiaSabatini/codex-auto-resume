@@ -559,7 +559,9 @@ class Watcher:
                             "reset_at": reset.isoformat(timespec="minutes")})
                 if reset <= now + timedelta(minutes=1):
                     # announced time reached (or about to be) but the limit is not lifted yet
-                    first = datetime.fromisoformat(job.setdefault("quick_since", now.isoformat(timespec="seconds")))
+                    if not job.get("quick_since"):  # the key exists with None on a new job
+                        job["quick_since"] = now.isoformat(timespec="seconds")
+                    first = datetime.fromisoformat(job["quick_since"])
                     delay = timedelta(seconds=QUICK_RETRY_SECONDS) if now - first < QUICK_RETRY_WINDOW else SLOW_RETRY
                     job["retry_at"] = (now + delay).isoformat(timespec="seconds")
                     job["note"] = f"limit not lifted yet, retrying in {int(delay.total_seconds())} s"
