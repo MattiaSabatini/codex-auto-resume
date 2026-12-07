@@ -214,3 +214,54 @@ def test_own_failed_resume_is_not_a_manual_resume(tmp_path, monkeypatch):
     w.cfg["jobs"][TID].update(status="pending", run_end_ts=now - 98)  # t3 was our resume, it failed
     w.cancel_resolved_jobs()
     assert w.cfg["jobs"][TID]["status"] == "pending"
+
+
+def _restarted_watcher(tmp_path, monkeypatch, turns, job, chat=None):
+    """The app was closed while a resume was running, then started again."""
+    (tmp_path / "config.json").write_text(json.dumps({"jobs": {TID: job}}), encoding="utf-8")
+    w = _turns_watcher(tmp_path, monkeypatch, turns)
+    if chat:
+        w.cfg["chats"][TID].update(chat)
+    return w
+
+
+def test_resume_finished_while_app_was_closed(tmp_path, monkeypatch):
+    now = int(time.time())
+    job = {"status": "running", "started_at": "2026-12-07T19:00", "run_start_ts": now - 600, "error_ts": now - 700}
+    w = _restarted_watcher(tmp_path, monkeypatch, [("r1", "completed", now - 598, now - 100, None)], job, {"once": True})
+    assert w.cfg["jobs"][TID]["status"] == "failed"  # what the restart sees at first
+    w.resolve_interrupted_jobs()
+    job = w.cfg["jobs"][TID]
+    assert job["status"] == "done" and "while the app was closed" in job["note"]
+    assert w.errors() == [] and w.cfg["chats"][TID]["enabled"] is False  # "only once" applies too
+
+
+def test_resume_still_running_in_codex_is_not_an_error(tmp_path, monkeypatch):
+    now = int(time.time())
+    job = {"status": "running", "started_at": "2026-12-07T19:00", "run_start_ts": now - 60, "error_ts": now - 700}
+    w = _restarted_watcher(tmp_path, monkeypatch, [("r1", "inProgress", now - 58, None, None)], job)
+    w.resolve_interrupted_jobs()
+    assert w.errors() == [] and w.describe(TID) == core.STILL_RUNNING_NOTE
+    with sqlite3.connect(tmp_path / "codex" / "thread_history_1.sqlite") as c:
+        c.execute("update thread_turns set status = 'completed', completed_at = ?", (now,))
+    w.resolve_interrupted_jobs()
+    assert w.cfg["jobs"][TID]["status"] == "done"
+
+
+def test_interrupted_resume_without_a_turn_stays_an_error(tmp_path, monkeypatch):
+    now = int(time.time())
+    job = {"status": "running", "started_at": "2026-12-07T19:00", "run_start_ts": now - 900, "error_ts": now - 1000}
+    # only a later turn typed by the user, long after the resume was started
+    w = _restarted_watcher(tmp_path, monkeypatch, [("u1", "completed", now - 300, now - 200, None)], job)
+    w.resolve_interrupted_jobs()
+    assert w.cfg["jobs"][TID]["status"] == "failed" and len(w.errors()) == 1
+
+
+def test_interrupted_job_saved_by_an_older_version(tmp_path, monkeypatch):
+    start = datetime.now().replace(second=0, microsecond=0)
+    t = int(start.timestamp())
+    job = {"status": "failed", "note": core.INTERRUPTED_NOTE, "started_at": start.isoformat(timespec="minutes"),
+           "error_ts": t - 700}
+    w = _restarted_watcher(tmp_path, monkeypatch, [("r1", "completed", t + 1, t + 400, None)], job)
+    w.resolve_interrupted_jobs()
+    assert w.cfg["jobs"][TID]["status"] == "done"

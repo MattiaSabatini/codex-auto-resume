@@ -58,6 +58,8 @@ RUNS_DIR = APP_DIR / "runs"
 LOG_PATH = APP_DIR / "watcher.log"
 
 LIMIT_MARKER = "hit your usage limit"
+INTERRUPTED_NOTE = "interrupted (app was closed)"
+STILL_RUNNING_NOTE = "still running in Codex (app was restarted)"
 QUICK_RETRY_SECONDS = 30      # limit not lifted yet at the announced time: retry this often...
 QUICK_RETRY_WINDOW = timedelta(minutes=10)  # ...for this long, then every SLOW_RETRY
 SLOW_RETRY = timedelta(minutes=5)
@@ -299,11 +301,12 @@ class Watcher:
         self._thread: Optional[threading.Thread] = None
         APP_DIR.mkdir(parents=True, exist_ok=True)
         RUNS_DIR.mkdir(parents=True, exist_ok=True)
-        # jobs left "running" by a previous instance can't be tracked any more
+        # jobs left "running" by a previous instance can't be tracked any more; Codex may still finish
+        # them, so resolve_interrupted_jobs() checks its turn history before calling them an error
         for job in self.cfg["jobs"].values():
             if job.get("status") == "running":
                 job["status"] = "failed"
-                job["note"] = "interrupted (app was closed)"
+                job["note"] = INTERRUPTED_NOTE
 
     # ---- logging / persistence
     def log(self, msg: str) -> None:
@@ -353,6 +356,7 @@ class Watcher:
         self.scan_limit_errors(now)
         self.scan_turn_errors()
         self.cancel_resolved_jobs()
+        self.resolve_interrupted_jobs()
         if not self.cfg.get("paused"):
             self.run_due_jobs(now)
         self.save()
@@ -433,6 +437,52 @@ class Watcher:
             enabled = chat_settings(self.cfg, tid)["enabled"]
             self.log(f"usage limit detected ({source}) on chat {tid[:8]}: resets at {fmt_dt(job['reset_at'])}"
                      + ("" if enabled else " [auto-resume is off for this chat]"))
+
+    def resolve_interrupted_jobs(self) -> None:
+        """A resume cut off by closing the app keeps running in Codex: look at the turn it made."""
+        turns_db = CODEX_HOME / "thread_history_1.sqlite"
+        with self.lock:
+            jobs = {t: j for t, j in self.cfg["jobs"].items()
+                    if j.get("status") == "failed" and j.get("note") in (INTERRUPTED_NOTE, STILL_RUNNING_NOTE)}
+        if not jobs or not turns_db.exists():
+            return
+        found = {}
+        with _ro(turns_db) as conn:
+            for tid, job in jobs.items():
+                start = job.get("run_start_ts")
+                if not start:  # jobs saved before run_start_ts existed: minute precision
+                    try:
+                        start = int(datetime.fromisoformat(job["started_at"]).timestamp())
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                # the resume's own turn starts within seconds of the launch
+                row = conn.execute(
+                    "select status, completed_at from thread_turns where thread_id = ? "
+                    "and started_at between ? and ? order by started_at limit 1",
+                    (tid, start - 5, start + 120)).fetchone()
+                if row:
+                    found[tid] = row
+        for tid, row in found.items():
+            with self.lock:
+                job = self.cfg["jobs"][tid]
+                if job.get("status") != "failed" or tid in self.running:
+                    continue
+                if row["status"] == "completed":
+                    end = datetime.fromtimestamp(row["completed_at"]) if row["completed_at"] else datetime.now()
+                    job.update({"status": "done", "note": "resumed (finished while the app was closed)",
+                                "finished_at": end.isoformat(timespec="minutes"), "retry_at": None, "quick_since": None})
+                    chat = self.cfg["chats"].get(tid)
+                    if chat and chat.get("once") and chat.get("enabled") and not job.get("manual"):
+                        chat["enabled"] = False
+                    msg = "resume finished in Codex while the app was closed"
+                elif row["status"] == "inProgress":
+                    if job.get("note") == STILL_RUNNING_NOTE:
+                        continue
+                    job["note"] = STILL_RUNNING_NOTE
+                    msg = "resume still running in Codex (app was restarted)"
+                else:
+                    continue
+            self.log(f"chat {tid[:8]}: {msg}")
 
     def cancel_resolved_jobs(self) -> None:
         """A new turn after the error (not one of our resumes) means the user resumed by hand."""
@@ -525,6 +575,7 @@ class Watcher:
                 return False
             job = self.cfg["jobs"].setdefault(tid, {"error_ts": int(time.time()), "reset_at": datetime.now().isoformat(timespec="minutes")})
             job.update({"status": "running", "started_at": datetime.now().isoformat(timespec="minutes"),
+                        "run_start_ts": int(time.time()),
                         "run_log": str(out_path), "note": "manual" if manual else "",
                         "manual": manual})
             job["attempts"] = job.get("attempts", 0) + 1
@@ -606,7 +657,8 @@ class Watcher:
             out.append(f"cannot read the Codex logs: {self.cycle_error}")
         with self.lock:
             for tid, job in self.cfg["jobs"].items():
-                if job.get("status") == "failed" and chat_settings(self.cfg, tid)["enabled"]:
+                if job.get("status") == "failed" and job.get("note") != STILL_RUNNING_NOTE \
+                        and chat_settings(self.cfg, tid)["enabled"]:
                     out.append(f"resume failed for chat {tid[:8]}: {job.get('note', '')}")
         return out
 
@@ -626,6 +678,8 @@ class Watcher:
                 return f"resumes at {fmt_dt(when)}{extra}" + (f" - {job['note']}" if job.get("note") else "")
             if st == "done":
                 return f"done: {job.get('note', '')} {fmt_dt(job.get('finished_at'))}".strip()
+            if st == "failed" and job.get("note") == STILL_RUNNING_NOTE:
+                return STILL_RUNNING_NOTE
             if st == "failed":
                 return f"failed: {job.get('note', '')}"
             if st == "cancelled":
