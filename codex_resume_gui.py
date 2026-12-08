@@ -492,7 +492,7 @@ class App(tk.Tk):
         if IS_WINDOWS:
             row2 = ttk.Frame(st_box)
             row2.pack(fill="x", pady=(4, 0))
-            cb = ttk.Checkbutton(row2, text="If the Codex app keeps a chat busy, close Codex, resume, then reopen it",
+            cb = ttk.Checkbutton(row2, text="Close and reopen Codex when it blocks a resume",
                                  variable=self.v_close_codex, command=self.save_settings)
             cb.pack(side="left")
             Tooltip(cb, "The Codex app keeps the chats you used open, and while it does Codex refuses "
