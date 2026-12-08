@@ -499,42 +499,56 @@ class App(tk.Tk):
             sp.bind("<FocusOut>", lambda e: self.save_settings())
             sp.bind("<Return>", lambda e: self.save_settings())
             Tooltip(sp, tip + f" ({low}-{high}, default {core.DEFAULT_CONFIG[key]})")
+            return sp
 
         def text(parent, value, pad=(0, 0)):
             ttk.Label(parent, text=value).pack(side="left", padx=pad)
 
+        def line(parent, indent=0):
+            f = ttk.Frame(parent)
+            f.pack(fill="x", pady=(2, 0), padx=(indent, 0))
+            return f
+
+        boxes = ttk.Frame(self)
+        boxes.pack(fill="x", padx=10, pady=(6, 0))
+        retry = ttk.LabelFrame(boxes, text="When a resume cannot start yet", padding=(10, 4))
+        retry.pack(side="left", fill="both", expand=True)
+        r = line(retry)
+        text(r, "Limit not lifted yet at the reset time: try again every")
+        number(r, "quick_retry_seconds", "Seconds to wait when Codex still reports the limit at the "
+                                         "reset time (after 10 minutes it waits at least 5 minutes)")
+        text(r, "seconds")
+        r = line(retry)
+        text(r, "Chat open in the Codex app: try again every")
+        number(r, "busy_retry_minutes", "Minutes to wait when the Codex app keeps the chat open "
+                                        "(or cannot be closed yet)")
+        text(r, "minutes")
         if IS_WINDOWS:
-            row2 = ttk.Frame(st_box)
-            row2.pack(fill="x", pady=(4, 0))
-            cb = ttk.Checkbutton(row2, text="Close and reopen Codex when it blocks a resume",
+            app_box = ttk.LabelFrame(boxes, text="Codex app", padding=(10, 4))
+            app_box.pack(side="left", fill="both", expand=True, padx=(8, 0))
+            cb = ttk.Checkbutton(app_box, text="Close Codex to resume a chat it keeps open, then reopen it",
                                  variable=self.v_close_codex, command=self.save_settings)
-            cb.pack(side="left")
+            cb.pack(anchor="w")
             Tooltip(cb, "The Codex app keeps the chats you used open, and while it does Codex refuses "
                         "to resume them from outside.\n\n"
-                        "Off: the resume waits and tries again later; close the Codex app yourself "
-                        "to let it start.\n\n"
-                        "On: at the reset time the Codex app is closed, the chats are resumed, and the app "
-                        "is opened again. Only when no chat was active and nobody used the PC for the "
-                        "minutes set here; otherwise it tries again later.")
-            text(row2, "when Codex is idle for", (12, 0))
-            number(row2, "codex_idle_minutes", "Minutes with no activity in any Codex chat")
-            text(row2, "min and the PC for")
-            number(row2, "pc_idle_minutes", "Minutes without keyboard or mouse input; 0 = do not check")
-            text(row2, "min")
-        row3 = ttk.Frame(st_box)
-        row3.pack(fill="x", pady=(4, 0))
-        text(row3, "Try again after")
-        number(row3, "quick_retry_seconds", "Seconds to wait when Codex still reports the limit at the "
-                                            "reset time (after 10 minutes it waits at least 5 minutes)")
-        text(row3, "s if the limit is not lifted yet, after")
-        number(row3, "busy_retry_minutes", "Minutes to wait when the chat is open in the Codex app "
-                                           "(or the Codex app cannot be closed yet)")
-        text(row3, "min if Codex keeps the chat busy")
+                        "Off: the resume waits and tries again; close the Codex app yourself to let it start.\n\n"
+                        "On: the Codex app is closed, the chats are resumed, and the app is opened again. "
+                        "Only when both conditions below are met; otherwise it tries again later.")
+            r = line(app_box, 24)
+            text(r, "only if no Codex chat was active for")
+            self._idle_spins = [number(r, "codex_idle_minutes", "Minutes with no activity in any Codex chat")]
+            text(r, "minutes")
+            r = line(app_box, 24)
+            text(r, "and nobody used the PC for")
+            self._idle_spins.append(number(r, "pc_idle_minutes", "Minutes without keyboard or mouse input; "
+                                                                 "0 = do not check"))
+            text(r, "minutes (0 = don't check)")
+            self._sync_close_codex()
 
         # ---- log
         lf = ttk.LabelFrame(self, text="Activity log", padding=6)
         lf.pack(fill="both", padx=10, pady=10)
-        self.log_text = tk.Text(lf, height=6, state="disabled", font=(MONO_FONT, 9), wrap="none",
+        self.log_text = tk.Text(lf, height=4, state="disabled", font=(MONO_FONT, 9), wrap="none",
                                 background=C["log_bg"], foreground=C["log_fg"], relief="flat",
                                 padx=8, pady=6, borderwidth=0, highlightthickness=0)
         self.log_text.pack(fill="both", expand=True)
@@ -754,6 +768,10 @@ class App(tk.Tk):
             messagebox.showerror("Start at sign-in", f"Could not change the setting:\n{exc}")
         self.v_autostart.set(core.autostart_enabled())
 
+    def _sync_close_codex(self) -> None:
+        for sp in getattr(self, "_idle_spins", []):
+            sp.configure(state="normal" if self.v_close_codex.get() else "disabled")
+
     def save_settings(self) -> None:
         try:
             poll = max(10, min(3600, int(self.v_poll.get())))
@@ -774,6 +792,7 @@ class App(tk.Tk):
                 var.set(str(value))
             changed = self.watcher.cfg.get("poll_seconds") != poll
             self.watcher.cfg["poll_seconds"] = poll
+        self._sync_close_codex()
         if changed:
             self.watcher.wake()  # apply the new interval right away
         self.watcher.save()
