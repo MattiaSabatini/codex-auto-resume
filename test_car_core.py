@@ -385,3 +385,40 @@ def test_settings_of_an_older_version_are_dropped(tmp_path, monkeypatch):
     assert cfg["pc_idle_check"] is False and cfg["pc_idle_minutes"] == 2
     assert core.timing({"pc_idle_minutes": "abc"}, "pc_idle_minutes") == 2
 
+
+
+def test_typing_in_the_chat_clears_a_failed_resume(tmp_path, monkeypatch):
+    now = int(time.time())
+    w = _turns_watcher(tmp_path, monkeypatch, [("r3", "failed", now - 900, now - 899, '{"message": "boom"}'),
+                                               ("u1", "completed", now - 300, now - 200, None)])
+    w.cfg["jobs"][TID] = {"status": "failed", "note": "error (exit 1) after 3 attempts", "error_ts": now - 3600,
+                          "run_start_ts": now - 900, "run_end_ts": now - 898, "started_at": "2026-12-08T00:10"}
+    assert len(w.errors()) == 1
+    w.cancel_resolved_jobs()
+    assert w.cfg["jobs"][TID]["status"] == "done" and w.cfg["jobs"][TID]["note"] == "resumed manually"
+    assert w.errors() == []
+
+
+def test_own_failed_resume_does_not_clear_the_error(tmp_path, monkeypatch):
+    now = int(time.time())
+    w = _turns_watcher(tmp_path, monkeypatch, [("r3", "failed", now - 300, now - 299, '{"message": "boom"}')])
+    w.cfg["jobs"][TID] = {"status": "failed", "note": "error (exit 1) after 3 attempts", "error_ts": now - 3600,
+                          "run_start_ts": now - 301, "run_end_ts": now - 298}
+    w.cancel_resolved_jobs()
+    assert w.cfg["jobs"][TID]["status"] == "failed"
+
+
+def test_interrupted_resume_cleared_only_by_a_later_message(tmp_path, monkeypatch):
+    now = int(time.time())
+    # the app was closed during the resume (no run_end_ts); the resume's own turn failed
+    turns = [("r1", "failed", now - 1000, now - 990, '{"message": "boom"}')]
+    w = _turns_watcher(tmp_path, monkeypatch, turns)
+    w.cfg["jobs"][TID] = {"status": "failed", "note": core.INTERRUPTED_NOTE, "error_ts": now - 3600,
+                          "run_start_ts": now - 1002, "started_at": "2026-12-08T00:00"}
+    w.cancel_resolved_jobs()
+    w.resolve_interrupted_jobs()
+    assert w.cfg["jobs"][TID]["status"] == "failed"
+    with sqlite3.connect(tmp_path / "codex" / "thread_history_1.sqlite") as c:
+        c.execute("insert into thread_turns values (?,?,?,?,?,?,?)", (TID, "u1", 9, "completed", None, now - 60, now - 30))
+    w.cancel_resolved_jobs()
+    assert w.cfg["jobs"][TID]["status"] == "done"

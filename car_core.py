@@ -513,37 +513,51 @@ class Watcher:
             self.log(f"chat {tid[:8]}: {msg}")
 
     def cancel_resolved_jobs(self) -> None:
-        """A new turn after the error (not one of our resumes) means the user resumed by hand."""
+        """A new turn after the error (not one of our resumes) means the user resumed by hand:
+        a scheduled resume is not needed any more, and a failed one is no longer an error."""
         with self.lock:
-            pending = {t: j for t, j in self.cfg["jobs"].items() if j.get("status") == "pending"}
-        if not pending:
+            jobs = {t: j for t, j in self.cfg["jobs"].items() if j.get("status") in ("pending", "failed")}
+        if not jobs:
             return
+        after = {}  # turns started after this are not ours
+        for tid, job in jobs.items():
+            start = job.get("run_start_ts")
+            if not start and job.get("status") == "failed" and job.get("started_at"):
+                try:
+                    start = int(datetime.fromisoformat(job["started_at"]).timestamp())
+                except ValueError:
+                    start = None
+            # our own resume makes its turn within seconds; run_end_ts is missing if the app was closed meanwhile
+            ours = (start + 120) if start and job.get("status") == "failed" else 0
+            after[tid] = max(job.get("error_ts", 0), job.get("run_end_ts") or 0, ours) + 5
         resolved = set()
         logs_db, turns_db = CODEX_HOME / "logs_2.sqlite", CODEX_HOME / "thread_history_1.sqlite"
         if logs_db.exists():
             with _ro(logs_db) as conn:
-                for tid, job in pending.items():
+                for tid in jobs:
                     if conn.execute(
                         "select 1 from logs where thread_id = ? and ts > ? "
                         "and feedback_log_body like '%op.dispatch.turn_input%' "
                         "and feedback_log_body not like ? limit 1",
-                        (tid, job["error_ts"] + 5, f"%{LIMIT_MARKER}%"),
+                        (tid, after[tid], f"%{LIMIT_MARKER}%"),
                     ).fetchone():
                         resolved.add(tid)
         if turns_db.exists():
             with _ro(turns_db) as conn:
-                for tid, job in pending.items():
-                    after = max(job.get("error_ts", 0), job.get("run_end_ts") or 0) + 5
+                for tid in jobs:
                     if conn.execute("select 1 from thread_turns where thread_id = ? and started_at > ? limit 1",
-                                    (tid, after)).fetchone():
+                                    (tid, after[tid])).fetchone():
                         resolved.add(tid)
         for tid in resolved:
             with self.lock:
-                if tid in self.running:
+                job = jobs[tid]
+                if tid in self.running or job.get("status") not in ("pending", "failed"):
                     continue
-                pending[tid]["status"] = "done"
-                pending[tid]["note"] = "resumed manually"
-            self.log(f"chat {tid[:8]}: new turn seen in Codex, scheduled resume cancelled")
+                was = job["status"]
+                job["status"] = "done"
+                job["note"] = "resumed manually"
+            self.log(f"chat {tid[:8]}: new turn seen in Codex, "
+                     + ("scheduled resume cancelled" if was == "pending" else "failed resume cleared"))
 
     def seconds_until_next_check(self) -> float:
         """Poll interval, shortened so a due resume starts on time (to the second)."""

@@ -33,7 +33,8 @@ come back at 1:58 and type "continue". This app does it for you, at 1:58 exactly
 - **Runs quietly**: closing the window leaves a small robot icon next to the clock; it can also start
   when you sign in.
 - **Errors at a glance**: the robot turns red and the top bar says what went wrong.
-- **Hands off**: if you resume a chat yourself first, the scheduled resume is cancelled.
+- **Hands off**: if you resume a chat yourself first, the scheduled resume is cancelled; if a resume failed
+  and you then write in that chat yourself, the error goes away.
 - **Chats open in the Codex app**: the Codex app keeps the chats you used busy, and Codex then refuses to
   resume them from outside. The resume waits and tries again every minute; on Windows it can also close
   the Codex app, resume the chat and reopen the app (see *Settings*).
