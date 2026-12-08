@@ -265,3 +265,92 @@ def test_interrupted_job_saved_by_an_older_version(tmp_path, monkeypatch):
     w = _restarted_watcher(tmp_path, monkeypatch, [("r1", "completed", t + 1, t + 400, None)], job)
     w.resolve_interrupted_jobs()
     assert w.cfg["jobs"][TID]["status"] == "done"
+
+
+# ---- chat kept busy by the Codex app
+CONFLICT = ("ERROR codex_core::session::session: failed to initialize thread persistence: "
+            "thread-store conflict: thread x already has an active writer")
+
+
+def test_busy_chat_waits_without_using_an_attempt(tmp_path, monkeypatch):
+    w, tid = _run_finished(tmp_path, monkeypatch, CONFLICT, code=1)
+    job = w.cfg["jobs"][tid]
+    assert job["status"] == "pending" and job["note"] == core.LOCKED_NOTE and job["attempts"] == 0
+    delay = (datetime.fromisoformat(job["retry_at"]) - datetime.now()).total_seconds()
+    assert 290 <= delay <= 301
+    assert w.errors() == [] and len(w.notices()) == 1
+
+
+def test_new_limit_starts_a_fresh_count_of_attempts(tmp_path, monkeypatch):
+    w = _turns_watcher(tmp_path, monkeypatch, [])
+    w.cfg["jobs"][TID] = {"status": "done", "attempts": 1, "error_ts": 0, "reset_at": "2026-12-07T18:59"}
+    w.register_limit(TID, datetime.now(), datetime(2099, 1, 1), "turn")
+    assert w.cfg["jobs"][TID]["attempts"] == 0
+
+
+APP = r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe"
+
+
+def _due_locked(tmp_path, monkeypatch, option, busy=False):
+    w = _turns_watcher(tmp_path, monkeypatch, [])
+    w.cfg["close_codex_app"] = option
+    w.cfg["jobs"][TID] = {"status": "pending", "reset_at": "2026-12-07T18:59", "retry_at": "2026-12-07T19:05",
+                          "note": core.LOCKED_NOTE, "error_ts": 0}
+    calls = []
+    app = [(1, APP)]
+    monkeypatch.setattr(core, "IS_WINDOWS", True)
+    monkeypatch.setattr(core, "codex_app_windows", lambda: list(app))
+    monkeypatch.setattr(core, "codex_busy", lambda now=None: busy)
+    monkeypatch.setattr(core, "close_codex_app", lambda timeout=8: (calls.append("close"), app.clear(), True)[-1])
+    monkeypatch.setattr(core, "open_codex_app", lambda app_id: calls.append(("open", app_id)))
+    monkeypatch.setattr(w, "launch_resume", lambda tid, manual=False: calls.append(("resume", tid)) or True)
+    return w, calls
+
+
+def test_codex_app_closed_then_reopened(tmp_path, monkeypatch):
+    w, calls = _due_locked(tmp_path, monkeypatch, option=True)
+    w.run_due_jobs(datetime.now())
+    assert calls == ["close", ("resume", TID)]
+    assert w.cfg["reopen_codex_app"] == "OpenAI.Codex_2p2nqsd0c76g0!App"
+    w.reopen_codex_if_done()  # our resume has finished (nothing in w.running)
+    assert calls[-1] == ("open", "OpenAI.Codex_2p2nqsd0c76g0!App") and w.cfg["reopen_codex_app"] is None
+
+
+def test_codex_app_not_closed_while_working(tmp_path, monkeypatch):
+    w, calls = _due_locked(tmp_path, monkeypatch, option=True, busy=True)
+    w.run_due_jobs(datetime.now())
+    assert calls == []
+    assert datetime.fromisoformat(w.cfg["jobs"][TID]["retry_at"]) > datetime.now()
+
+
+def test_option_off_only_retries(tmp_path, monkeypatch):
+    w, calls = _due_locked(tmp_path, monkeypatch, option=False)
+    w.run_due_jobs(datetime.now())
+    assert calls == [("resume", TID)]
+
+
+def test_codex_app_closed_only_once_per_limit(tmp_path, monkeypatch):
+    w, calls = _due_locked(tmp_path, monkeypatch, option=True)
+    w.cfg["jobs"][TID]["codex_closed"] = True  # closing it did not free the chat last time
+    w.run_due_jobs(datetime.now())
+    assert calls == [("resume", TID)]
+
+
+def test_codex_busy_ignores_stale_turns(tmp_path, monkeypatch):
+    now = int(time.time())
+    # an old turn left "inProgress" although newer turns of the same chat ended
+    _turns_watcher(tmp_path, monkeypatch, [("a", "inProgress", now - 3600, None, None),
+                                           ("b", "failed", now - 1800, now - 1790, LIMIT_JSON)])
+    assert core.codex_busy() is False
+
+
+def test_codex_busy_when_a_turn_runs(tmp_path, monkeypatch):
+    now = int(time.time())
+    _turns_watcher(tmp_path, monkeypatch, [("a", "inProgress", now - 1800, None, None)])
+    assert core.codex_busy() is True
+
+
+def test_codex_busy_when_a_turn_just_ended(tmp_path, monkeypatch):
+    now = int(time.time())
+    _turns_watcher(tmp_path, monkeypatch, [("a", "completed", now - 300, now - 30, None)])
+    assert core.codex_busy() is True

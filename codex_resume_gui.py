@@ -453,8 +453,10 @@ class App(tk.Tk):
                                                                                        sticky="ew")
 
         # ---- settings
-        st = ttk.LabelFrame(self, text="Settings", padding=(10, 6))
-        st.pack(fill="x", padx=10, pady=(8, 0))
+        st_box = ttk.LabelFrame(self, text="Settings", padding=(10, 6))
+        st_box.pack(fill="x", padx=10, pady=(8, 0))
+        st = ttk.Frame(st_box)
+        st.pack(fill="x")
         self.v_autostart = tk.BooleanVar(value=core.autostart_enabled())
         ttk.Checkbutton(st, text="Start when I sign in to Windows" if IS_WINDOWS else "Start when I log in",
                         variable=self.v_autostart,
@@ -486,6 +488,20 @@ class App(tk.Tk):
         for w in (lbl, sp):
             Tooltip(w, "How often the Codex logs are checked for chats that hit the usage limit "
                        "(10-3600 s, default 60). Scheduled resumes always start on time, whatever this value.")
+        self.v_close_codex = tk.BooleanVar(value=cfg.get("close_codex_app", False))
+        if IS_WINDOWS:
+            row2 = ttk.Frame(st_box)
+            row2.pack(fill="x", pady=(4, 0))
+            cb = ttk.Checkbutton(row2, text="If the Codex app keeps a chat busy, close Codex, resume, then reopen it",
+                                 variable=self.v_close_codex, command=self.save_settings)
+            cb.pack(side="left")
+            Tooltip(cb, "The Codex app keeps the chats you used open, and while it does Codex refuses "
+                        "to resume them from outside.\n\n"
+                        "Off: the resume waits and tries again every 5 minutes; close the Codex app "
+                        "yourself to let it start.\n\n"
+                        "On: at the reset time the Codex app is closed, the chats are resumed, and the app "
+                        "is opened again. It is never closed while a chat is working or was active in the "
+                        "last 2 minutes: then it tries again 5 minutes later.")
 
         # ---- log
         lf = ttk.LabelFrame(self, text="Activity log", padding=6)
@@ -719,6 +735,7 @@ class App(tk.Tk):
         with self.watcher.lock:
             self.watcher.cfg["bypass_sandbox"] = self.v_bypass.get()
             self.watcher.cfg["minimize_to_tray"] = self.v_tray.get()
+            self.watcher.cfg["close_codex_app"] = self.v_close_codex.get()
             changed = self.watcher.cfg.get("poll_seconds") != poll
             self.watcher.cfg["poll_seconds"] = poll
         if changed:
@@ -742,10 +759,13 @@ class App(tk.Tk):
         n = sum(1 for s in cfg["chats"].values() if s.get("enabled"))
         status = ("PAUSED" if paused else "RUNNING") + f"  |  auto-resume chats: {n}"
         errors = [self._named(e) for e in self.watcher.errors()]
+        notices = [] if errors else [self._named(n) for n in self.watcher.notices()]
         if errors:
             status += f"  |  ERROR: {errors[0]}" + (f" (+{len(errors) - 1} more)" if len(errors) > 1 else "")
+        elif notices:
+            status += f"  |  {notices[0]}"
         self.status_var.set(status)
-        self.status_lbl.configure(background=C["error"] if errors else C["paused"] if paused else C["ok"])
+        self.status_lbl.configure(background=C["error"] if errors else C["paused"] if paused or notices else C["ok"])
         self._set_error_icon(bool(errors), errors)
         self.pause_btn.config(text="Resume watcher" if paused else "Pause")
         self.refresh_rows()

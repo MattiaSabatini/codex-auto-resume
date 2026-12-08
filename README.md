@@ -34,6 +34,9 @@ come back at 1:58 and type "continue". This app does it for you, at 1:58 exactly
   when you sign in.
 - **Errors at a glance**: the robot turns red and the top bar says what went wrong.
 - **Hands off**: if you resume a chat yourself first, the scheduled resume is cancelled.
+- **Chats open in the Codex app**: the Codex app keeps the chats you used busy, and Codex then refuses to
+  resume them from outside. The resume waits and tries again every 5 minutes; on Windows it can also close
+  the Codex app, resume the chat and reopen the app (see *Settings*).
 
 ## Requirements
 
@@ -117,6 +120,7 @@ The *Status* column shows what will happen, for example `resumes at 15:02`, `run
 | **Start when I sign in to Windows** (Linux: **Start when I log in**) | Adds a shortcut to the Windows Startup folder (Linux: an autostart `.desktop` file); the app starts next to the clock. |
 | **Minimize to tray instead of closing** | On (default): the X button hides the window and keeps the robot icon next to the clock. Off: the X button quits. |
 | **Full access when resuming** | Off (recommended): a resumed chat keeps its sandbox, and anything that would need your approval is refused because nobody is there to approve it. On: no sandbox and no approvals, so the chat can run any command and change any file. Use only for chats you trust. |
+| **If the Codex app keeps a chat busy, close Codex, resume, then reopen it** (Windows) | Off (default): the resume waits and tries again every 5 minutes; close the Codex app yourself to let it start. On: at the reset time the Codex app is closed, the chats are resumed and the app is opened again. It is never closed while a chat is working or was active in the last 2 minutes (it tries again 5 minutes later), and at most once per usage limit. The app's X button only hides it, so it is closed by force once idle. |
 | **Check every … seconds** | How often the Codex logs are checked for new usage-limit errors (default 60). Resumes always start on time regardless. |
 
 ## How it works
@@ -143,6 +147,10 @@ Settings, state and logs are kept in `%APPDATA%\codex-auto-resume-gui\`
 
 - Avoid typing in a chat in the Codex app while it is being resumed (its *Status*
   says `running`): Codex may say the chat is open somewhere else.
+- The Codex app keeps every chat you opened busy, even after you switch to another chat, until the app is
+  closed. While it does, a scheduled resume shows `waiting: chat is open in the Codex app` and the top bar
+  says so; it is not an error. Quit the Codex app (from its icon next to the clock) before leaving the PC,
+  or turn on the setting that closes it for you.
 - Closing the app during a resume does not stop Codex, which usually finishes the reply anyway. When the app
   starts again it checks Codex's history: a finished reply shows as `done: resumed (finished while the app was
   closed)`, a reply still being written as `still running in Codex`, and only a reply that never came is an error.

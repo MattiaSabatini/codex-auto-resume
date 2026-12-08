@@ -60,6 +60,11 @@ LOG_PATH = APP_DIR / "watcher.log"
 LIMIT_MARKER = "hit your usage limit"
 INTERRUPTED_NOTE = "interrupted (app was closed)"
 STILL_RUNNING_NOTE = "still running in Codex (app was restarted)"
+# another program (usually the Codex app) has the chat open and Codex lets only one write to it
+WRITER_CONFLICT = "already has an active writer"
+LOCKED_NOTE = "waiting: chat is open in the Codex app"
+LOCK_RETRY = timedelta(minutes=5)
+CODEX_IDLE_SECONDS = 120  # the Codex app is closed only if no chat did anything for this long
 QUICK_RETRY_SECONDS = 30      # limit not lifted yet at the announced time: retry this often...
 QUICK_RETRY_WINDOW = timedelta(minutes=10)  # ...for this long, then every SLOW_RETRY
 SLOW_RETRY = timedelta(minutes=5)
@@ -83,6 +88,8 @@ DEFAULT_CONFIG = {
     "bypass_sandbox": False,
     "minimize_to_tray": True,
     "show_archived": False,
+    "close_codex_app": False,   # Windows: close the Codex app if it keeps a chat busy, resume, reopen it
+    "reopen_codex_app": None,   # app id of the Codex app closed by us, reopened when our resumes end
     "chats": {},      # thread_id -> chat settings (see chat_settings())
     "jobs": {},       # thread_id -> scheduled/running/finished resume job
     "last_log_id": None,
@@ -359,6 +366,7 @@ class Watcher:
         self.resolve_interrupted_jobs()
         if not self.cfg.get("paused"):
             self.run_due_jobs(now)
+        self.reopen_codex_if_done()
         self.save()
 
     def scan_limit_errors(self, now: datetime) -> None:
@@ -431,7 +439,7 @@ class Watcher:
                 "error_ts": int(err_dt.timestamp()),
                 "reset_at": reset.isoformat(timespec="minutes"),
                 "status": "pending" if job.get("status") != "running" else "running",
-                "note": "", "retry_at": None, "quick_since": None,
+                "note": "", "retry_at": None, "quick_since": None, "attempts": 0, "codex_closed": False,
             })
             self.cfg["jobs"][tid] = job
             enabled = chat_settings(self.cfg, tid)["enabled"]
@@ -543,8 +551,55 @@ class Watcher:
                 and tid not in self.running
                 and self.planned_run(tid, job) <= now
             ]
+        locked = [t for t in due if self.cfg["jobs"][t].get("note") == LOCKED_NOTE]
+        if locked and not self._make_room(locked, now):
+            due = [t for t in due if t not in locked]
         for tid in due:
             self.launch_resume(tid)
+
+    def _make_room(self, locked: List[str], now: datetime) -> bool:
+        """Chats kept busy by the Codex app are due. Close the app if allowed and safe; False = wait."""
+        if not (IS_WINDOWS and self.cfg.get("close_codex_app")) or self.cfg.get("reopen_codex_app"):
+            return True  # option off (just retry), or the app is already closed by us
+        if all(self.cfg["jobs"][t].get("codex_closed") for t in locked):
+            return True  # closing it did not help these chats before: just retry
+        app = codex_app_windows()
+        if not app:
+            return True  # the app is not running (any more): try again
+        reason = "our other resumes are running" if self.running else "Codex is working" if codex_busy() else ""
+        if reason:
+            with self.lock:
+                for t in locked:
+                    self.cfg["jobs"][t]["retry_at"] = (now + LOCK_RETRY).isoformat(timespec="seconds")
+            self.log(f"not closing the Codex app now ({reason}); next try in {int(LOCK_RETRY.total_seconds() // 60)} min")
+            return False
+        app_id = codex_app_id(app[0][1])
+        self.log("closing the Codex app to resume " + ", ".join(t[:8] for t in locked))
+        ok = close_codex_app()
+        with self.lock:
+            self.cfg["reopen_codex_app"] = app_id
+            for t in locked:
+                self.cfg["jobs"][t]["codex_closed"] = True
+            self.save()
+        if not ok:
+            self.log("the Codex app did not close")
+        return True
+
+    def reopen_codex_if_done(self) -> None:
+        """Reopen the Codex app we closed, once our resumes have finished."""
+        app_id = self.cfg.get("reopen_codex_app")
+        if not app_id or self.running:
+            return
+        with self.lock:
+            self.cfg["reopen_codex_app"] = None
+            self.save()
+        if codex_app_windows():
+            return  # the user opened it already
+        try:
+            open_codex_app(app_id)
+            self.log("Codex app reopened")
+        except OSError as exc:
+            self.log(f"could not reopen the Codex app: {exc}")
 
     # ---- resume execution
     def launch_resume(self, tid: str, manual: bool = False) -> bool:
@@ -604,7 +659,17 @@ class Watcher:
             self.running.pop(tid, None)
             job = self.cfg["jobs"].get(tid, {})
             job["run_end_ts"] = int(time.time())  # turns up to now are ours, not a manual resume
-            if LIMIT_MARKER in text:
+            if WRITER_CONFLICT in text:
+                # refused before anything was sent: wait, without using up an attempt
+                first = job.get("note") != LOCKED_NOTE
+                job.update({"status": "pending", "note": LOCKED_NOTE, "attempts": max(0, job.get("attempts", 1) - 1),
+                            "retry_at": (now + LOCK_RETRY).isoformat(timespec="seconds")})
+                if first:
+                    hint = ("the Codex app will be closed and reopened" if IS_WINDOWS and self.cfg.get("close_codex_app")
+                            else "close the Codex app to let it resume")
+                    self.log(f"chat {tid[:8]} is open in the Codex app: retrying every "
+                             f"{int(LOCK_RETRY.total_seconds() // 60)} min ({hint})")
+            elif LIMIT_MARKER in text:
                 reset = parse_reset_time(text, now) or (now + timedelta(minutes=30))
                 job.update({"status": "pending", "error_ts": int(now.timestamp()), "attempts": 0,
                             "reset_at": reset.isoformat(timespec="minutes")})
@@ -638,6 +703,8 @@ class Watcher:
                 tail = " | ".join(text.strip().splitlines()[-3:])
                 self.log(f"chat {tid[:8]}: exit {code}: {tail[:300]}")
             self.save()
+        if self.cfg.get("reopen_codex_app"):
+            self.wake()
 
     # ---- GUI helpers
     def cancel_job(self, tid: str) -> None:
@@ -662,6 +729,16 @@ class Watcher:
                     out.append(f"resume failed for chat {tid[:8]}: {job.get('note', '')}")
         return out
 
+    def notices(self) -> List[str]:
+        """Things worth knowing that are not errors (shown in the top bar, the icon stays normal)."""
+        with self.lock:
+            busy = [t for t, j in self.cfg["jobs"].items() if j.get("status") == "pending"
+                    and j.get("note") == LOCKED_NOTE and chat_settings(self.cfg, t)["enabled"]]
+        if not busy:
+            return []
+        what = f"chat {busy[0][:8]}" + (f" (+{len(busy) - 1} more)" if len(busy) > 1 else "")
+        return [f"{what} is open in the Codex app, close Codex to let it resume"]
+
     def describe(self, tid: str) -> str:
         with self.lock:
             job = self.cfg["jobs"].get(tid)
@@ -685,6 +762,90 @@ class Watcher:
             if st == "cancelled":
                 return "cancelled"
             return st or ""
+
+
+# --------------------------------------------------------------------------- the Codex app (Windows)
+def _windows_processes() -> List[tuple]:
+    """(pid, executable path) of the processes this user can see."""
+    import ctypes
+    from ctypes import wintypes
+    psapi, kernel32 = ctypes.WinDLL("psapi"), ctypes.WinDLL("kernel32")
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    pids = (wintypes.DWORD * 4096)()
+    size = wintypes.DWORD()
+    if not psapi.EnumProcesses(pids, ctypes.sizeof(pids), ctypes.byref(size)):
+        return []
+    out = []
+    for pid in pids[:size.value // ctypes.sizeof(wintypes.DWORD)]:
+        h = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            continue
+        buf = ctypes.create_unicode_buffer(1024)
+        n = wintypes.DWORD(len(buf))
+        if kernel32.QueryFullProcessImageNameW(wintypes.HANDLE(h), 0, buf, ctypes.byref(n)):
+            out.append((pid, buf.value))
+        kernel32.CloseHandle(wintypes.HANDLE(h))
+    return out
+
+
+CODEX_PACKAGE_RE = re.compile(r"\\WindowsApps\\(OpenAI\.Codex)_[^\\]*_([a-z0-9]{13})\\", re.I)
+
+
+def codex_app_windows() -> List[tuple]:
+    """(pid, path) of the Codex desktop app's own windows process (not codex.exe, not our resumes)."""
+    if not IS_WINDOWS:
+        return []
+    return [(pid, path) for pid, path in _windows_processes()
+            if CODEX_PACKAGE_RE.search(path) and not path.lower().endswith("\\codex.exe")]
+
+
+def codex_app_id(path: str) -> Optional[str]:
+    """Start-menu app id of the package, e.g. OpenAI.Codex_2p2nqsd0c76g0!App."""
+    m = CODEX_PACKAGE_RE.search(path)
+    return f"{m.group(1)}_{m.group(2)}!App" if m else None
+
+
+def close_codex_app(timeout: float = 8) -> bool:
+    """Ask the Codex app to close, then force it: its X button only hides it next to the clock."""
+    procs = codex_app_windows()
+    for pid, _ in procs:
+        subprocess.run(["taskkill", "/PID", str(pid)], capture_output=True, creationflags=CREATE_NO_WINDOW)
+    end = time.time() + timeout
+    while time.time() < end:
+        if not codex_app_windows():
+            return True
+        time.sleep(1)
+    for pid, _ in codex_app_windows():
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, creationflags=CREATE_NO_WINDOW)
+    time.sleep(2)
+    return not codex_app_windows()
+
+
+def open_codex_app(app_id: str) -> None:
+    subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"], creationflags=CREATE_NO_WINDOW)
+
+
+def codex_busy(now: Optional[float] = None) -> bool:
+    """True if any chat is working or was active in the last CODEX_IDLE_SECONDS."""
+    now = now or time.time()
+    since = now - CODEX_IDLE_SECONDS
+    turns_db, logs_db = CODEX_HOME / "thread_history_1.sqlite", CODEX_HOME / "logs_2.sqlite"
+    if turns_db.exists():
+        with _ro(turns_db) as conn:
+            if conn.execute("select 1 from thread_turns where started_at > ? or completed_at > ? limit 1",
+                            (since, since)).fetchone():
+                return True
+            # a turn still in progress counts only if it is the newest of its chat (older ones can be stale)
+            if conn.execute(
+                    "select 1 from thread_turns t where status = 'inProgress' and started_at > ? and started_at = "
+                    "(select max(started_at) from thread_turns u where u.thread_id = t.thread_id) limit 1",
+                    (now - 6 * 3600,)).fetchone():
+                return True
+    if logs_db.exists():
+        with _ro(logs_db) as conn:
+            if conn.execute("select 1 from logs where ts > ? and thread_id is not null limit 1", (since,)).fetchone():
+                return True
+    return False
 
 
 # --------------------------------------------------------------------------- autostart
