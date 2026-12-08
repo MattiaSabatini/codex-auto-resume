@@ -291,7 +291,7 @@ def test_new_limit_starts_a_fresh_count_of_attempts(tmp_path, monkeypatch):
 APP = r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe"
 
 
-def _due_locked(tmp_path, monkeypatch, option, busy=False):
+def _due_locked(tmp_path, monkeypatch, option, busy=False, pc_idle=3600):
     w = _turns_watcher(tmp_path, monkeypatch, [])
     w.cfg["close_codex_app"] = option
     w.cfg["jobs"][TID] = {"status": "pending", "reset_at": "2026-12-07T18:59", "retry_at": "2026-12-07T19:05",
@@ -300,7 +300,8 @@ def _due_locked(tmp_path, monkeypatch, option, busy=False):
     app = [(1, APP)]
     monkeypatch.setattr(core, "IS_WINDOWS", True)
     monkeypatch.setattr(core, "codex_app_windows", lambda: list(app))
-    monkeypatch.setattr(core, "codex_busy", lambda now=None: busy)
+    monkeypatch.setattr(core, "codex_busy", lambda now=None, idle_seconds=120: busy)
+    monkeypatch.setattr(core, "user_idle_seconds", lambda: pc_idle)
     monkeypatch.setattr(core, "close_codex_app", lambda timeout=8: (calls.append("close"), app.clear(), True)[-1])
     monkeypatch.setattr(core, "open_codex_app", lambda app_id: calls.append(("open", app_id)))
     monkeypatch.setattr(w, "launch_resume", lambda tid, manual=False: calls.append(("resume", tid)) or True)
@@ -354,3 +355,33 @@ def test_codex_busy_when_a_turn_just_ended(tmp_path, monkeypatch):
     now = int(time.time())
     _turns_watcher(tmp_path, monkeypatch, [("a", "completed", now - 300, now - 30, None)])
     assert core.codex_busy() is True
+
+
+def test_codex_app_not_closed_while_the_pc_is_in_use(tmp_path, monkeypatch):
+    w, calls = _due_locked(tmp_path, monkeypatch, option=True, pc_idle=60)  # default: 5 min without input
+    w.run_due_jobs(datetime.now())
+    assert calls == []
+    w.cfg["pc_idle_minutes"] = 0  # setting 0 = do not look at keyboard and mouse
+    w.cfg["jobs"][TID]["retry_at"] = "2026-12-07T19:05"
+    w.run_due_jobs(datetime.now())
+    assert calls[0] == "close"
+
+
+def test_timings_come_from_the_settings(tmp_path, monkeypatch):
+    w, tid = _run_finished(tmp_path, monkeypatch, CONFLICT, code=1)
+    w.cfg["busy_retry_minutes"] = 12
+    w.cfg["jobs"][tid].update(status="running", note="")
+    w._wait_resume(tid, _FakeProc(1), open(tmp_path / "dummy2", "wb"), tmp_path / "run.log")
+    delay = (datetime.fromisoformat(w.cfg["jobs"][tid]["retry_at"]) - datetime.now()).total_seconds()
+    assert 715 <= delay <= 721
+    assert core.timing({"quick_retry_seconds": 2}, "quick_retry_seconds") == 10  # kept within its range
+    assert core.timing({"pc_idle_minutes": "abc"}, "pc_idle_minutes") == 5
+
+
+def test_quick_retry_follows_the_setting(tmp_path, monkeypatch):
+    now = datetime.now().replace(second=0, microsecond=0)
+    msg = f"ERROR: You've hit your usage limit. ... try again at {now:%I:%M %p}."
+    (tmp_path / "config.json").write_text(json.dumps({"quick_retry_seconds": 90}), encoding="utf-8")
+    w, tid = _run_finished(tmp_path, monkeypatch, msg)
+    delay = (datetime.fromisoformat(w.cfg["jobs"][tid]["retry_at"]) - datetime.now()).total_seconds()
+    assert 85 <= delay <= 91

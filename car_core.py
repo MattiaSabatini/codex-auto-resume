@@ -63,10 +63,7 @@ STILL_RUNNING_NOTE = "still running in Codex (app was restarted)"
 # another program (usually the Codex app) has the chat open and Codex lets only one write to it
 WRITER_CONFLICT = "already has an active writer"
 LOCKED_NOTE = "waiting: chat is open in the Codex app"
-LOCK_RETRY = timedelta(minutes=5)
-CODEX_IDLE_SECONDS = 120  # the Codex app is closed only if no chat did anything for this long
-QUICK_RETRY_SECONDS = 30      # limit not lifted yet at the announced time: retry this often...
-QUICK_RETRY_WINDOW = timedelta(minutes=10)  # ...for this long, then every SLOW_RETRY
+QUICK_RETRY_WINDOW = timedelta(minutes=10)  # limit not lifted yet: retry often for this long, then every SLOW_RETRY
 SLOW_RETRY = timedelta(minutes=5)
 INITIAL_LOOKBACK_HOURS = 24
 DEFAULT_PROMPT = "continue where you left off"
@@ -90,6 +87,10 @@ DEFAULT_CONFIG = {
     "show_archived": False,
     "close_codex_app": False,   # Windows: close the Codex app if it keeps a chat busy, resume, reopen it
     "reopen_codex_app": None,   # app id of the Codex app closed by us, reopened when our resumes end
+    "codex_idle_minutes": 2,    # close the Codex app only if no chat was active for this long...
+    "pc_idle_minutes": 5,       # ...and nobody touched keyboard or mouse for this long
+    "busy_retry_minutes": 5,    # chat kept busy by the Codex app: try again after this long
+    "quick_retry_seconds": 30,  # limit not lifted yet at the announced time: try again after this long
     "chats": {},      # thread_id -> chat settings (see chat_settings())
     "jobs": {},       # thread_id -> scheduled/running/finished resume job
     "last_log_id": None,
@@ -192,6 +193,23 @@ def save_config(cfg: dict) -> None:
     tmp = CONFIG_PATH.with_suffix(".tmp")
     tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, CONFIG_PATH)
+
+
+TIMINGS = {  # setting -> (lowest, highest)
+    "codex_idle_minutes": (1, 60),
+    "pc_idle_minutes": (0, 120),
+    "busy_retry_minutes": (1, 60),
+    "quick_retry_seconds": (10, 600),
+}
+
+
+def timing(cfg: dict, key: str) -> int:
+    """A timing setting, kept within its range (falls back to the default if invalid)."""
+    low, high = TIMINGS[key]
+    try:
+        return max(low, min(high, int(cfg.get(key, DEFAULT_CONFIG[key]))))
+    except (TypeError, ValueError):
+        return DEFAULT_CONFIG[key]
 
 
 def chat_settings(cfg: dict, thread_id: str) -> dict:
@@ -566,12 +584,17 @@ class Watcher:
         app = codex_app_windows()
         if not app:
             return True  # the app is not running (any more): try again
-        reason = "our other resumes are running" if self.running else "Codex is working" if codex_busy() else ""
+        retry = timing(self.cfg, "busy_retry_minutes")
+        idle = user_idle_seconds()
+        reason = ("our other resumes are running" if self.running
+                  else "Codex is working" if codex_busy(idle_seconds=60 * timing(self.cfg, "codex_idle_minutes"))
+                  else "the PC is in use" if idle is not None and idle < 60 * timing(self.cfg, "pc_idle_minutes")
+                  else "")
         if reason:
             with self.lock:
                 for t in locked:
-                    self.cfg["jobs"][t]["retry_at"] = (now + LOCK_RETRY).isoformat(timespec="seconds")
-            self.log(f"not closing the Codex app now ({reason}); next try in {int(LOCK_RETRY.total_seconds() // 60)} min")
+                    self.cfg["jobs"][t]["retry_at"] = (now + timedelta(minutes=retry)).isoformat(timespec="seconds")
+            self.log(f"not closing the Codex app now ({reason}); next try in {retry} min")
             return False
         app_id = codex_app_id(app[0][1])
         self.log("closing the Codex app to resume " + ", ".join(t[:8] for t in locked))
@@ -662,13 +685,13 @@ class Watcher:
             if WRITER_CONFLICT in text:
                 # refused before anything was sent: wait, without using up an attempt
                 first = job.get("note") != LOCKED_NOTE
+                retry = timing(self.cfg, "busy_retry_minutes")
                 job.update({"status": "pending", "note": LOCKED_NOTE, "attempts": max(0, job.get("attempts", 1) - 1),
-                            "retry_at": (now + LOCK_RETRY).isoformat(timespec="seconds")})
+                            "retry_at": (now + timedelta(minutes=retry)).isoformat(timespec="seconds")})
                 if first:
                     hint = ("the Codex app will be closed and reopened" if IS_WINDOWS and self.cfg.get("close_codex_app")
                             else "close the Codex app to let it resume")
-                    self.log(f"chat {tid[:8]} is open in the Codex app: retrying every "
-                             f"{int(LOCK_RETRY.total_seconds() // 60)} min ({hint})")
+                    self.log(f"chat {tid[:8]} is open in the Codex app: retrying every {retry} min ({hint})")
             elif LIMIT_MARKER in text:
                 reset = parse_reset_time(text, now) or (now + timedelta(minutes=30))
                 job.update({"status": "pending", "error_ts": int(now.timestamp()), "attempts": 0,
@@ -678,7 +701,8 @@ class Watcher:
                     if not job.get("quick_since"):  # the key exists with None on a new job
                         job["quick_since"] = now.isoformat(timespec="seconds")
                     first = datetime.fromisoformat(job["quick_since"])
-                    delay = timedelta(seconds=QUICK_RETRY_SECONDS) if now - first < QUICK_RETRY_WINDOW else SLOW_RETRY
+                    quick = timedelta(seconds=timing(self.cfg, "quick_retry_seconds"))
+                    delay = quick if now - first < QUICK_RETRY_WINDOW else max(quick, SLOW_RETRY)
                     job["retry_at"] = (now + delay).isoformat(timespec="seconds")
                     job["note"] = f"limit not lifted yet, retrying in {int(delay.total_seconds())} s"
                     self.log(f"chat {tid[:8]}: limit not lifted yet, retrying at {datetime.fromisoformat(job['retry_at']):%H:%M:%S}")
@@ -825,10 +849,27 @@ def open_codex_app(app_id: str) -> None:
     subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"], creationflags=CREATE_NO_WINDOW)
 
 
-def codex_busy(now: Optional[float] = None) -> bool:
-    """True if any chat is working or was active in the last CODEX_IDLE_SECONDS."""
+def user_idle_seconds() -> Optional[float]:
+    """Seconds since the last keyboard or mouse input on this PC (None where it cannot be read)."""
+    if not IS_WINDOWS:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class LASTINPUTINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+    info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
+    if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+        return None
+    now = ctypes.windll.kernel32.GetTickCount() & 0xFFFFFFFF
+    return ((now - info.dwTime) & 0xFFFFFFFF) / 1000  # both wrap around after 49.7 days
+
+
+def codex_busy(now: Optional[float] = None, idle_seconds: int = 120) -> bool:
+    """True if any chat is working or was active in the last idle_seconds."""
     now = now or time.time()
-    since = now - CODEX_IDLE_SECONDS
+    since = now - idle_seconds
     turns_db, logs_db = CODEX_HOME / "thread_history_1.sqlite", CODEX_HOME / "logs_2.sqlite"
     if turns_db.exists():
         with _ro(turns_db) as conn:

@@ -28,14 +28,14 @@ come back at 1:58 and type "continue". This app does it for you, at 1:58 exactly
 - **Time window** (optional): resume a chat only between, say, 08:00 and 23:00.
   If the limit resets at 02:00, the chat waits until 08:00. Overnight windows such as 22:00-06:00 work too.
 - **On time**: the chat is resumed at the reset time. If Codex still reports the limit for a few seconds,
-  the app retries every 30 s (every 5 min after 10 minutes).
+  the app retries every 30 s (every 5 min after 10 minutes); both can be changed in *Settings*.
 - **Your own message**: choose what is sent when resuming (default: *"continue where you left off"*).
 - **Runs quietly**: closing the window leaves a small robot icon next to the clock; it can also start
   when you sign in.
 - **Errors at a glance**: the robot turns red and the top bar says what went wrong.
 - **Hands off**: if you resume a chat yourself first, the scheduled resume is cancelled.
 - **Chats open in the Codex app**: the Codex app keeps the chats you used busy, and Codex then refuses to
-  resume them from outside. The resume waits and tries again every 5 minutes; on Windows it can also close
+  resume them from outside. The resume waits and tries again every 5 minutes (adjustable); on Windows it can also close
   the Codex app, resume the chat and reopen the app (see *Settings*).
 
 ## Requirements
@@ -120,7 +120,9 @@ The *Status* column shows what will happen, for example `resumes at 15:02`, `run
 | **Start when I sign in to Windows** (Linux: **Start when I log in**) | Adds a shortcut to the Windows Startup folder (Linux: an autostart `.desktop` file); the app starts next to the clock. |
 | **Minimize to tray instead of closing** | On (default): the X button hides the window and keeps the robot icon next to the clock. Off: the X button quits. |
 | **Full access when resuming** | Off (recommended): a resumed chat keeps its sandbox, and anything that would need your approval is refused because nobody is there to approve it. On: no sandbox and no approvals, so the chat can run any command and change any file. Use only for chats you trust. |
-| **Close and reopen Codex when it blocks a resume** (Windows) | Off (default): the resume waits and tries again every 5 minutes; close the Codex app yourself to let it start. On: at the reset time the Codex app is closed, the chats are resumed and the app is opened again. It is never closed while a chat is working or was active in the last 2 minutes (it tries again 5 minutes later), and at most once per usage limit. The app's X button only hides it, so it is closed by force once idle. |
+| **Close and reopen Codex when it blocks a resume** (Windows) | Off (default): the resume waits and tries again later; close the Codex app yourself to let it start. On: at the reset time the Codex app is closed, the chats are resumed and the app is opened again, but only when Codex **is idle for** 2 minutes (no chat active) **and the PC for** 5 minutes (no keyboard or mouse input; 0 = do not check). Otherwise it tries again later. At most once per usage limit. The app's X button only hides it, so it is closed by force once idle. |
+| **Try again after … s if the limit is not lifted yet** | Default 30 s. After 10 minutes it waits at least 5 minutes. |
+| **… min if Codex keeps the chat busy** | Default 5 min: how long a resume waits when the chat is open in the Codex app, or when the Codex app cannot be closed yet. |
 | **Check every … seconds** | How often the Codex logs are checked for new usage-limit errors (default 60). Resumes always start on time regardless. |
 
 ## How it works
