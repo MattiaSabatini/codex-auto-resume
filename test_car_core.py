@@ -97,14 +97,14 @@ def test_resume_runs_exactly_at_reset(tmp_path, monkeypatch):
     assert w.planned_run("x", job) == datetime(2026, 12, 7, 13, 58)
 
 
-def test_limit_not_lifted_retries_in_30s(tmp_path, monkeypatch):
+def test_limit_not_lifted_retries_in_10s(tmp_path, monkeypatch):
     now = datetime.now().replace(second=0, microsecond=0)
     msg = f"ERROR: You've hit your usage limit. ... try again at {now:%I:%M %p}."
     w, tid = _run_finished(tmp_path, monkeypatch, msg)
     job = w.cfg["jobs"][tid]
     assert job["status"] == "pending"
     delay = (datetime.fromisoformat(job["retry_at"]) - datetime.now()).total_seconds()
-    assert 25 <= delay <= 31
+    assert 5 <= delay <= 11
     assert w.planned_run(tid, job) == datetime.fromisoformat(job["retry_at"])
 
 
@@ -277,7 +277,7 @@ def test_busy_chat_waits_without_using_an_attempt(tmp_path, monkeypatch):
     job = w.cfg["jobs"][tid]
     assert job["status"] == "pending" and job["note"] == core.LOCKED_NOTE and job["attempts"] == 0
     delay = (datetime.fromisoformat(job["retry_at"]) - datetime.now()).total_seconds()
-    assert 290 <= delay <= 301
+    assert 55 <= delay <= 61
     assert w.errors() == [] and len(w.notices()) == 1
 
 
@@ -357,31 +357,31 @@ def test_codex_busy_when_a_turn_just_ended(tmp_path, monkeypatch):
     assert core.codex_busy() is True
 
 
-def test_codex_app_not_closed_while_the_pc_is_in_use(tmp_path, monkeypatch):
-    w, calls = _due_locked(tmp_path, monkeypatch, option=True, pc_idle=60)  # default: 5 min without input
-    w.run_due_jobs(datetime.now())
-    assert calls == []
-    w.cfg["pc_idle_minutes"] = 0  # setting 0 = do not look at keyboard and mouse
-    w.cfg["jobs"][TID]["retry_at"] = "2026-12-07T19:05"
+def test_pc_check_is_off_by_default(tmp_path, monkeypatch):
+    w, calls = _due_locked(tmp_path, monkeypatch, option=True, pc_idle=10)  # someone at the PC
     w.run_due_jobs(datetime.now())
     assert calls[0] == "close"
 
 
-def test_timings_come_from_the_settings(tmp_path, monkeypatch):
-    w, tid = _run_finished(tmp_path, monkeypatch, CONFLICT, code=1)
-    w.cfg["busy_retry_minutes"] = 12
-    w.cfg["jobs"][tid].update(status="running", note="")
-    w._wait_resume(tid, _FakeProc(1), open(tmp_path / "dummy2", "wb"), tmp_path / "run.log")
-    delay = (datetime.fromisoformat(w.cfg["jobs"][tid]["retry_at"]) - datetime.now()).total_seconds()
-    assert 715 <= delay <= 721
-    assert core.timing({"quick_retry_seconds": 2}, "quick_retry_seconds") == 10  # kept within its range
-    assert core.timing({"pc_idle_minutes": "abc"}, "pc_idle_minutes") == 5
+def test_codex_app_not_closed_while_the_pc_is_in_use(tmp_path, monkeypatch):
+    w, calls = _due_locked(tmp_path, monkeypatch, option=True, pc_idle=60)
+    w.cfg["pc_idle_check"] = True  # default: 2 minutes without keyboard or mouse
+    w.run_due_jobs(datetime.now())
+    assert calls == []
+    retry = (datetime.fromisoformat(w.cfg["jobs"][TID]["retry_at"]) - datetime.now()).total_seconds()
+    assert 55 <= retry <= 61
+    w.cfg["jobs"][TID]["retry_at"] = "2026-12-07T19:05"
+    monkeypatch.setattr(core, "user_idle_seconds", lambda: 150)
+    w.run_due_jobs(datetime.now())
+    assert calls[0] == "close"
 
 
-def test_quick_retry_follows_the_setting(tmp_path, monkeypatch):
-    now = datetime.now().replace(second=0, microsecond=0)
-    msg = f"ERROR: You've hit your usage limit. ... try again at {now:%I:%M %p}."
-    (tmp_path / "config.json").write_text(json.dumps({"quick_retry_seconds": 90}), encoding="utf-8")
-    w, tid = _run_finished(tmp_path, monkeypatch, msg)
-    delay = (datetime.fromisoformat(w.cfg["jobs"][tid]["retry_at"]) - datetime.now()).total_seconds()
-    assert 85 <= delay <= 91
+def test_settings_of_an_older_version_are_dropped(tmp_path, monkeypatch):
+    (tmp_path / "config.json").write_text(json.dumps({"quick_retry_seconds": 30, "busy_retry_minutes": 5}),
+                                          encoding="utf-8")
+    monkeypatch.setattr(core, "CONFIG_PATH", tmp_path / "config.json")
+    cfg = core.load_config()
+    assert "quick_retry_seconds" not in cfg and "busy_retry_minutes" not in cfg
+    assert cfg["pc_idle_check"] is False and cfg["pc_idle_minutes"] == 2
+    assert core.timing({"pc_idle_minutes": "abc"}, "pc_idle_minutes") == 2
+
